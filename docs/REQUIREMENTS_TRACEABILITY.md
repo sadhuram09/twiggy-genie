@@ -16,6 +16,24 @@
 | M5.4 (injection) | Projections and catalogue copy | `injection-boundary.test.ts` |
 | M1.2 and M1.3 (tables) | `db/schema.ts` | `constraints.db.test.ts` |
 
+**Implemented in M2** (services and REST; MCP tools reuse these services in M3):
+
+| Rows | Where | Tests |
+|---|---|---|
+| M1.1 (signup/login) | `auth/{passwords,service}.ts`, `http/api.ts` | `auth.db.test.ts` (UI in M5) |
+| M1.2 (profile, address) | `commerce/profile.ts` | `api.db.test.ts`, `cart.db.test.ts` (revalidation) |
+| M1.3, B42 (ownership) | Every query filters by the authenticated user; cross-user ids look missing | `orders.db.test.ts` (IDOR), `checkout.db.test.ts`, `api.db.test.ts`, smoke test |
+| T.1, C11 (eval token) | `AuthService.createEvaluationUser` | `auth.db.test.ts` → evaluation token; smoke test |
+| M2.3 (menus, carts) | `commerce/{menu,cart}.ts` | `cart.db.test.ts` (16) |
+| M2.4, C4, C5 (lifecycle, cancel) | `commerce/{lifecycle,orders}.ts`, migration 0003 | `orders.db.test.ts` (9) |
+| M2.5, A22 (closed) | Re-read in the cart, preview and place transactions | `cart.db.test.ts`, `checkout.db.test.ts` |
+| M3.5, C1, C3 (confirmation) | `commerce/checkout.ts` | `checkout.db.test.ts` (23) |
+| M5.1 (untracked allergens) | `ALLERGEN_UNVERIFIABLE` hard block (D49) | `allergens.test.ts`, `catalogue-safety.test.ts`, `cart.db.test.ts` |
+| M5.3, A17, A18, B40 (₹2,000) | Persisted challenges (D58) | ₹1,999.99 / ₹2,000.00 / ₹2,000.01 and both-approvals tests |
+| A15 (explicit limit) | Persisted, locked limit (D51) | `checkout.db.test.ts` → explicit spending limit |
+
+G3 (SSE) moved to M5. The tracking DTO and the append-only events are ready.
+
 **Test ids**
 - A/B/C prefixes refer to `research/R02_EVALUATION_STRATEGY.md`.
 - M-numbers refer to `docs/IMPLEMENTATION_PLAN.md`.
@@ -40,7 +58,7 @@
 | M4.1 | Natural-language ordering on the same MCP tools | AI SDK MCP client over loopback `/mcp` | Suite A; audit shows `client=genie` | M4 |
 | M4.2 | Multi-turn ("make it two", swap less spicy) | `add_to_cart` mode `set`, `replaces_dish_id`; fresh cart each turn | Scripted multi-turn tests | M4 |
 | M4.3 | One clarifying question when ambiguous | Ask/act policy | Suite A vague-intent class (6) | M4 |
-| M4.4 | Always shows a cart preview and waits for "yes" | Preview card; `place_order` hidden; consent gate | Unauthorized orders = 0; A35 | M4 |
+| M4.4 | Shows the cart preview and requires explicit user consent before placing | Preview card; `place_order` hidden; consent gate | Unauthorized orders = 0; A35 | M4 |
 | M5.1 | Never an allergen dish | Policy step 5 + egg rule + untracked keywords | A1–A14; violation metric | M1 |
 | M5.2 | Never breaks diet | Policy step 4 | A1–A5 | M1 |
 | M5.3 | Asks again above ₹2,000 | Challenge then acknowledgement (D11) | A17, A18, B40 | M2, M4 |
@@ -60,4 +78,5 @@
 
 **Residual risks** (documented, not gaps):
 - External clients can skip human consent (security §4.5).
+- An approval acknowledgement is client-supplied. The server binds it to an issued challenge but can't prove a human gave it (M2 doc §7).
 - Claude, ChatGPT and Cursor compatibility is unverified until tested.

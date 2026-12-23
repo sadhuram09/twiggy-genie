@@ -61,6 +61,10 @@
 
 ## M2: Auth and commerce API
 
+**Status:** implemented, awaiting approval. See `docs/M2_COMMERCE_AND_CHECKOUT.md`.
+- SSE moved to M5, where the UI consumes it. M2 provides a complete `TrackDto` and append-only events.
+- The eval-user purge job moved to M7.
+
 **Tasks**
 - Token endpoint.
 - Signup and login with scrypt sessions.

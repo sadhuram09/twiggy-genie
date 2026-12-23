@@ -67,7 +67,7 @@
 
 ## M1 decisions (2026-12-23)
 
-**Status:** Proposed with M1, awaiting approval. Full rationale, tests and limits are in `docs/M1_DATA_AND_SAFETY.md`.
+**Status:** Approved with M1 (security corrections applied in M2: D49 supersedes the D43 advisory, D51 refines D33). Full rationale, tests and limits are in `docs/M1_DATA_AND_SAFETY.md`.
 
 | # | Decision | Alternatives | Reason |
 |---|---|---|---|
@@ -81,3 +81,28 @@
 | D45 | **Search:** hard rules are never relaxed; relaxation options cover optional filters only, one at a time, each counted with hard rules applied. Queries need at least 50% token overlap and one real word (a bare number never matches). `min_rating` applies to the restaurant rating | Fuzzy matching; offering other cities | Prevents fabricated matches and unsafe "alternatives" (intent 6-style lookups and intent 34's impossible request). |
 | D46 | **Projection allow-list:** domain objects have no description field; `buildCatalog` copies declared fields only; DTOs use allow-listed keys and a generated `summary` | Rely on TypeScript types | Types are erased at runtime. An object spread nearly leaked `descriptionRaw` (M1 failure 1). |
 | D47 | **Safe DB error reporting:** CLIs and logs print only the driver message and SQLSTATE (`describeDbError`), never Drizzle's query-plus-parameters message | Print the error message | Parameters can contain untrusted dataset text or user data. |
+
+---
+
+## M2 decisions (2026-12-23)
+
+**Status:** Proposed with M2, awaiting approval. Full rationale, diagrams, tests and limits are in `docs/M2_COMMERCE_AND_CHECKOUT.md` (section numbers in brackets).
+
+| # | Decision | Alternatives | Reason |
+|---|---|---|---|
+| D48 | **Research docs paraphrase restricted material**, citing dataset and template ids. A restricted-text n-gram scan is part of the gate. Git history is **not** rewritten without owner approval. [§1.1] | Quote verbatim; rewrite history silently | Publication limits (D37). A history rewrite is destructive and needs explicit approval. |
+| D49 | **Untracked allergens are a hard block** (`ALLERGEN_UNVERIFIABLE`). The three outcomes (confirmed conflict, no recorded conflict, unverifiable) are reported separately and can't be approved away. [§1.2] | M1 advisory | The data can't show that a dish is free of an allergen it doesn't track. Failing open is unsafe. |
+| D50 | **`veg` + recorded egg ⇒ egg dish**; unknown `veg_type` ⇒ non-veg. No inferred ingredients. [§1.3] | Trust `veg_type` | Conservative reading of contradictory metadata. |
+| D51 | **Explicit limit persisted on the cart.** A tool may set or lower it (committed even if the preview fails); omitting it keeps it; raising it gives `SPENDING_LIMIT_LOCKED`; only a session-authenticated `PUT /api/cart/spending-limit` raises or clears it; it ends at placement. [§1.4] | Per-call argument | An LLM argument isn't evidence of human approval. |
+| D52 | **Own auth:** scrypt (N=2^15, r=8, p=1), 256-bit opaque bearer tokens stored as SHA-256, kinds session/mcp/genie with expiry and revocation, HttpOnly SameSite=Lax cookie, CSRF via Sec-Fetch-Site/Origin plus JSON content type. [§2] | JWT; bcrypt/argon2 native; third-party auth | Revocable, dependency-free, one identity model for REST, MCP and Genie. |
+| D53 | **Session-only scope** for profile, address, spending-limit and token management. MCP/Genie tokens get 403. [§2] | Any token | Agents must not rewrite the user's diet, allergens or limits. |
+| D54 | **Eval token:** fresh isolated user per call, validated profile, exact paise budget, simulated city-centre address (bounding-box midpoint of the city's restaurants), 60-day `mcp` token, generous per-IP and global rate limits, no secret. [§3] | Shared demo user; require an API key | Brief contract; organisers can't be asked for an undocumented secret. |
+| D55 | **Any profile/address change bumps `profiles.version`** and supersedes the confirmation and challenges. Addresses must be in the profile city and within 40 km. [§4] | Re-check only at place | A preview must never outlive the profile it was computed for. |
+| D56 | **Single cart mutation service** (add/set/subtract/remove/replace/replace_cart/clear). Row locks, version bump and checkout invalidation on every effective change. Cross-restaurant adds give a structured 409 unless `replace_cart`. [§5] | One endpoint per verb; auto-replace | R02 tool compatibility; no silent discard; atomic rejection. |
+| D57 | **One error envelope with stable codes and `retryable`.** Headline = most fundamental violation, all violations in `details`. Validation errors show paths only. [§6] | Free-form errors | Agents and UI can branch on codes; no input echo. |
+| D58 | **Persisted approval challenges** bound to user, cart and version, profile version, lines hash, address hash, total, code and expiry. An acknowledgement counts only against a pending challenge from an earlier preview. Thresholds are strict (> ₹2,000; > default budget). [§7] | Stateless flags | Prevents skip-ahead acknowledgements. Removing the check makes tests fail (mutation-checked). |
+| D59 | **Confirmation ids:** `cnf_` + 256 bits, hash-only storage, owner-scoped lookup, 600 s TTL, one live per user, superseded by any new preview or state change, never logged. [§7] | Signed stateless token | Revocable and single-use; enforced by DB unique indexes. |
+| D60 | **18-step placement transaction** that re-reads and re-checks everything, never trusts client totals, and rolls back fully on error. [§8] | Trust preview snapshot | Stale-data and partial-order safety; verified by an injected-failure test. |
+| D61 | **READ COMMITTED + explicit global lock order; confirmation id is the idempotency key** (row lock + unique index; `23505` → replay). [§9] | SERIALIZABLE with retries; idempotency-key header | Deterministic serialisation without retry loops; replay returns the same order. |
+| D62 | **Lifecycle derived from a stored schedule**, materialised on read/cancel and by a 5 s sweeper, events stamped at scheduled times, unique per status, DB trigger forbids backwards/terminal changes; cancel only PLACED/ACCEPTED after advancing. `SIM_TIME_SCALE` default 0.1. [§10] | In-memory timers | Survives restarts; deterministic tests; race-safe cancel. |
+| D63 | **Scoped lint relaxation** for `any`-typed JSON in HTTP integration tests and the smoke script only. | Cast every response; disable globally | Keeps production code under every type-aware rule. |

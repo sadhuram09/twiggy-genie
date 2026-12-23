@@ -15,6 +15,20 @@
       "when": 1798059721497,
       "tag": "0001_immutable_order_snapshots",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798061601634,
+      "tag": "0002_m2_auth_cart_checkout",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798061627194,
+      "tag": "0003_order_lifecycle_guards",
+      "breakpoints": true
     }
   ]
 }

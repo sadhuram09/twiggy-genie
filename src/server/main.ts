@@ -2,12 +2,16 @@ import { serve } from '@hono/node-server';
 
 import { createApp } from './app.js';
 import { CatalogService } from './catalog/service.js';
+import { defaultRateLimits } from './auth/rate-limit.js';
+import { createCommerceServices } from './commerce/index.js';
 import { ConfigError, loadConfig } from './config.js';
 import { createDatabase } from './db/client.js';
 import { describeDbError } from './db/errors.js';
 import { createLogger } from './logger.js';
 
 const CATALOG_SYNC_MS = 60_000;
+const TOKEN_PURGE_MS = 3_600_000;
+const LIFECYCLE_SWEEP_MS = 5_000;
 
 function main(): void {
   let config;
@@ -51,10 +55,61 @@ function main(): void {
   const catalogTimer = setInterval(() => void syncCatalog(), CATALOG_SYNC_MS);
   catalogTimer.unref();
 
+  const services =
+    db && catalog
+      ? createCommerceServices({
+          db,
+          catalog,
+          config: {
+            simTimeScale: config.SIM_TIME_SCALE,
+            confirmationTtlSeconds: config.CONFIRMATION_TTL_SECONDS,
+          },
+        })
+      : null;
+
+  // Lifecycle sweep: materialises due order events (reads do the same lazily, so this timer
+  // is not needed for correctness; state lives in PostgreSQL and survives restarts).
+  let sweeping = false;
+  const sweepTimer = setInterval(() => {
+    if (!services || sweeping) return;
+    sweeping = true;
+    services.orders
+      .advanceDue()
+      .catch((error: unknown) =>
+        logger.warn('lifecycle sweep failed', { error: describeDbError(error) }),
+      )
+      .finally(() => {
+        sweeping = false;
+      });
+  }, LIFECYCLE_SWEEP_MS);
+  sweepTimer.unref();
+
+  // Housekeeping: delete expired (and long-revoked) bearer-token rows. Only digests are stored.
+  const purgeTimer = setInterval(() => {
+    services?.auth
+      .purgeExpiredTokens()
+      .catch((error: unknown) =>
+        logger.warn('token purge failed', { error: describeDbError(error) }),
+      );
+  }, TOKEN_PURGE_MS);
+  purgeTimer.unref();
+
+  const publicUrl = config.PUBLIC_URL ? new URL(config.PUBLIC_URL) : null;
   const app = createApp({
     logger,
     db,
     catalog,
+    api: services
+      ? {
+          services,
+          options: {
+            limits: defaultRateLimits(),
+            publicOrigin: publicUrl ? publicUrl.origin : null,
+            trustProxy: config.TRUST_PROXY,
+            secureCookies: config.NODE_ENV === 'production' || publicUrl?.protocol === 'https:',
+          },
+        }
+      : null,
     ...(config.NODE_ENV === 'production' ? { webDistDir: config.WEB_DIST_DIR } : {}),
   });
 

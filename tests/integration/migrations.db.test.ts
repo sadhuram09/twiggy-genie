@@ -6,6 +6,7 @@ import { assertDisposableDatabase, resetTestDatabase, testDatabaseUrl } from './
 
 const EXPECTED_TABLES = [
   'addresses',
+  'approval_challenges',
   'auth_tokens',
   'cart_items',
   'carts',
@@ -36,8 +37,13 @@ describe.skipIf(!testDatabaseUrl)('migrations against a fresh PostgreSQL', () =>
 
   it('reports every migration pending on an empty database', async () => {
     const s = await migrationStatus(testDatabaseUrl);
-    expect(s).toMatchObject({ expected: 2, applied: 0, unknownApplied: 0 });
-    expect(s.pending).toEqual(['0000_catalog_identity_checkout', '0001_immutable_order_snapshots']);
+    expect(s).toMatchObject({ expected: 4, applied: 0, unknownApplied: 0 });
+    expect(s.pending).toEqual([
+      '0000_catalog_identity_checkout',
+      '0001_immutable_order_snapshots',
+      '0002_m2_auth_cart_checkout',
+      '0003_order_lifecycle_guards',
+    ]);
   });
 
   it('applies all migrations, including when two runners start at once', async () => {
@@ -54,24 +60,25 @@ describe.skipIf(!testDatabaseUrl)('migrations against a fresh PostgreSQL', () =>
     const [journal] = await db.sql<
       { n: number }[]
     >`select count(*)::int as n from drizzle.__drizzle_migrations`;
-    expect(journal?.n).toBe(2);
+    expect(journal?.n).toBe(4);
   });
 
   it('is a no-op when re-run', async () => {
     const before =
       await db.sql`select id, hash, created_at from drizzle.__drizzle_migrations order by id`;
     const s = await runMigrations(testDatabaseUrl);
-    expect(s).toMatchObject({ expected: 2, applied: 2, pending: [] });
+    expect(s).toMatchObject({ expected: 4, applied: 4, pending: [] });
     const after =
       await db.sql`select id, hash, created_at from drizzle.__drizzle_migrations order by id`;
     expect(after).toEqual(before);
   });
 
-  it('installs the immutability triggers', async () => {
+  it('installs the immutability and lifecycle triggers', async () => {
     const triggers = await db.sql<{ tgname: string }[]>`
       select tgname from pg_trigger where not tgisinternal order by tgname`;
     expect(triggers.map((t) => t.tgname)).toEqual([
       'order_items_immutable',
+      'order_status_events_immutable',
       'orders_no_delete',
       'orders_snapshot_immutable',
     ]);

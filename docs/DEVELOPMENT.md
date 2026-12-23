@@ -93,3 +93,27 @@ TEST_DATABASE_URL=postgres://tgtest@127.0.0.1:55432/twiggy_test pnpm test:integr
   3. Triggers and functions go in a custom migration (`pnpm exec drizzle-kit generate --custom --name <name>`).
 - **Never edit a migration that has been released.** CI fails if the schema and the migrations disagree.
 - Integration tests reset their database. The helper refuses any database whose name doesn't end in `_test` or `_ci`.
+
+## Commerce API and smoke test (M2)
+
+```bash
+pnpm build
+DATABASE_URL=… PORT=3000 PUBLIC_URL=http://127.0.0.1:3000 SIM_TIME_SCALE=0.01 pnpm start
+BASE_URL=http://127.0.0.1:3000 pnpm smoke:backend   # real HTTP; not an official evaluation
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TRUST_PROXY` | `false` | Use the rightmost `X-Forwarded-For` hop as the client IP (set `true` on Render) |
+| `SIM_TIME_SCALE` | `0.1` | Lifecycle speed factor (0 < s ≤ 1) |
+| `CONFIRMATION_TTL_SECONDS` | `600` | Confirmation-id lifetime (60–3600) |
+| `PUBLIC_URL` | — | Its origin is the only accepted `Origin` for cookie-authenticated writes |
+
+**Getting a test token:**
+
+```bash
+curl -s -X POST http://127.0.0.1:3000/api/eval/token -H 'content-type: application/json' \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+```
+
+Use it as `Authorization: Bearer <token>` for `/api/*` now, and for `/mcp` once M3 ships. The design and every endpoint are described in `docs/M2_COMMERCE_AND_CHECKOUT.md`.

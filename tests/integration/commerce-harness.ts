@@ -1,0 +1,225 @@
+import type { Hono } from 'hono';
+
+import { createApp } from '../../src/server/app.js';
+import type { RateLimits } from '../../src/server/auth/rate-limit.js';
+import { RateLimiter } from '../../src/server/auth/rate-limit.js';
+import { ingestCatalog } from '../../src/server/catalog/ingest.js';
+import { CatalogService } from '../../src/server/catalog/service.js';
+import { createCommerceServices } from '../../src/server/commerce/index.js';
+import type { Database } from '../../src/server/db/client.js';
+import { createDatabase } from '../../src/server/db/client.js';
+import { runMigrations } from '../../src/server/db/migrate.js';
+import type { ApiServices } from '../../src/server/http/api.js';
+import { createLogger } from '../../src/server/logger.js';
+import { officialDataset } from '../helpers/dataset.js';
+import { resetTestDatabase, testDatabaseUrl } from './db-helpers.js';
+
+/**
+ * Real-PostgreSQL commerce harness: fresh schema, official catalogue, the production service
+ * graph and the production Hono app (HTTP requests go through app.request, the same handler
+ * the server uses). Time is controlled by a test clock.
+ */
+export interface TestClock {
+  now: () => Date;
+  advance(ms: number): void;
+  set(d: Date): void;
+}
+
+export function testClock(start = new Date()): TestClock {
+  let t = start.getTime();
+  return {
+    now: () => new Date(t),
+    advance: (ms) => {
+      t += ms;
+    },
+    set: (d) => {
+      t = d.getTime();
+    },
+  };
+}
+
+export function generousLimits(): RateLimits {
+  const big = () => new RateLimiter(1_000_000, 60_000);
+  return {
+    evalTokenPerIp: big(),
+    evalTokenGlobal: big(),
+    loginPerIp: big(),
+    loginPerEmail: big(),
+    registerPerIp: big(),
+    tokenCreatePerUser: big(),
+    apiPerUser: big(),
+  };
+}
+
+export interface Harness {
+  db: Database;
+  services: ApiServices;
+  catalog: CatalogService;
+  clock: TestClock;
+  app: Hono;
+  logs: string[];
+  close(): Promise<void>;
+  /** Re-creates the service graph (e.g. to simulate a process restart). */
+  restartServices(): ApiServices;
+}
+
+export async function createHarness(opts: { limits?: RateLimits } = {}): Promise<Harness> {
+  await resetTestDatabase();
+  await runMigrations(testDatabaseUrl);
+  const db = createDatabase(testDatabaseUrl, { max: 12 });
+  const { parsed, datasetSha256 } = await officialDataset();
+  await ingestCatalog(db, parsed, datasetSha256);
+  const catalog = new CatalogService(db);
+  await catalog.load();
+  const clock = testClock();
+  const make = () =>
+    createCommerceServices({ db, catalog, clock: clock.now, config: { simTimeScale: 0.1 } });
+  const services = make();
+  const logs: string[] = [];
+  const logger = createLogger('debug', (line) => logs.push(line));
+  const app = createApp({
+    logger,
+    db,
+    catalog,
+    api: {
+      services,
+      options: {
+        limits: opts.limits ?? generousLimits(),
+        publicOrigin: 'http://localhost',
+        trustProxy: false,
+        secureCookies: false,
+      },
+    },
+  });
+  return {
+    db,
+    services,
+    catalog,
+    clock,
+    app,
+    logs,
+    close: () => db.close(),
+    restartServices: make,
+  };
+}
+
+export interface CallResult {
+  status: number;
+  body: any;
+  headers: Headers;
+}
+
+export async function call(
+  h: Harness,
+  method: string,
+  path: string,
+  opts: { token?: string; body?: unknown; headers?: Record<string, string>; raw?: string } = {},
+): Promise<CallResult> {
+  const headers: Record<string, string> = { ...opts.headers };
+  if (opts.token) headers['authorization'] = `Bearer ${opts.token}`;
+  let body: string | undefined = opts.raw;
+  if (opts.body !== undefined) {
+    body = JSON.stringify(opts.body);
+    headers['content-type'] ??= 'application/json';
+  }
+  const res = await h.app.request(`http://localhost${path}`, {
+    method,
+    headers,
+    ...(body !== undefined ? { body } : {}),
+  });
+  const text = await res.text();
+  let parsed: unknown = text;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    /* non-JSON body */
+  }
+  return { status: res.status, body: parsed, headers: res.headers };
+}
+
+export const DEFAULT_EVAL = {
+  diet: 'veg',
+  allergens: [] as string[],
+  city: 'Bengaluru',
+  budget: 500,
+};
+
+export async function evalToken(
+  h: Harness,
+  overrides: Record<string, unknown> = {},
+): Promise<string> {
+  const res = await call(h, 'POST', '/api/eval/token', { body: { ...DEFAULT_EVAL, ...overrides } });
+  if (res.status !== 201)
+    throw new Error(`eval token failed: ${res.status} ${JSON.stringify(res.body)}`);
+  return (res.body as { token: string }).token;
+}
+
+/** User id behind a token (test-only lookup through the service). */
+export async function userIdOf(h: Harness, token: string): Promise<string> {
+  const ctx = await h.services.auth.authenticate(token);
+  if (!ctx) throw new Error('token did not authenticate');
+  return ctx.userId;
+}
+
+/** Finds open dishes in a city matching structured criteria (cheapest first, then id). */
+export async function findDishes(
+  h: Harness,
+  q: {
+    city: string;
+    vegType?: string;
+    open?: boolean;
+    withoutAllergens?: string[];
+    withAllergen?: string;
+    restaurantId?: string;
+    excludeRestaurant?: string;
+    limit?: number;
+  },
+): Promise<{ id: string; restaurant_id: string; price_paise: number; name: string }[]> {
+  const rows = await h.db.sql<
+    { id: string; restaurant_id: string; price_paise: number; name: string; allergens: string }[]
+  >`
+    select d.id, d.restaurant_id, d.price_paise, d.name, array_to_string(d.allergens, ',') as allergens
+    from dishes d join restaurants r on r.id = d.restaurant_id
+    where r.city = ${q.city}
+      and r.is_open = ${q.open ?? true}
+      and (${q.vegType ?? null}::text is null or d.veg_type::text = ${q.vegType ?? null})
+      and (${q.restaurantId ?? null}::text is null or d.restaurant_id = ${q.restaurantId ?? null})
+      and (${q.excludeRestaurant ?? null}::text is null or d.restaurant_id <> ${q.excludeRestaurant ?? null})
+    order by d.price_paise, d.id`;
+  return rows
+    .filter((r) => {
+      const a = r.allergens ? r.allergens.split(',') : [];
+      if (q.withoutAllergens?.some((x) => a.includes(x))) return false;
+      if (q.withAllergen && !a.includes(q.withAllergen)) return false;
+      return true;
+    })
+    .slice(0, q.limit ?? 50);
+}
+
+/**
+ * Adds a synthetic open restaurant (R99x) in Bengaluru at the assumed city centre, with dishes
+ * at chosen paise prices, directly in PostgreSQL (for exact money-boundary tests).
+ */
+export async function addSyntheticRestaurant(
+  h: Harness,
+  id: string,
+  dishes: {
+    id: string;
+    pricePaise: number;
+    vegType?: string;
+    allergens?: string[];
+    name?: string;
+  }[],
+): Promise<void> {
+  await h.db.sql`
+    insert into restaurants (id, name, city, cuisine, description_raw, lat, lng, rating, open_hours, is_open, price_band)
+    values (${id}, ${'Test Kitchen ' + id}, 'Bengaluru', 'Healthy', 'Synthetic test restaurant.',
+            12.9715, 77.5877, 4.0, '00:00-23:59', true, 2)`;
+  for (const d of dishes) {
+    await h.db.sql`
+      insert into dishes (id, restaurant_id, name, veg_type, jain_friendly, spice_level, allergens,
+                          price_paise, prep_minutes, rating)
+      values (${d.id}, ${id}, ${d.name ?? 'Test Bowl ' + d.id}, ${d.vegType ?? 'veg'}, false, 1,
+              ${d.allergens ?? []}, ${d.pricePaise}, 10, 4.0)`;
+  }
+}

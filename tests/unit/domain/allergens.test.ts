@@ -124,12 +124,29 @@ describe('checkAllergens', () => {
     ).toEqual([]);
   });
 
-  it('flags untracked allergens as unverifiable on dishes it does not block', () => {
+  it('classifies an untracked allergen without a name match as unverifiable (not safe)', () => {
     const r = checkAllergens(normalizeAllergens(['fish']), dishOf('Chicken Curry', [], 'nonveg'));
     expect(r.conflicts).toEqual([]);
-    expect(r.advisories).toEqual([
-      expect.objectContaining({ code: 'ALLERGEN_NOT_TRACKED', allergen: 'fish' }),
+    expect(r.unverifiable).toEqual([
+      expect.objectContaining({
+        code: 'ALLERGEN_UNVERIFIABLE',
+        allergen: 'fish',
+        source: 'untracked',
+      }),
     ]);
+    expect(r.unverifiable[0]!.message).toMatch(/cannot be confirmed free of it/);
+  });
+
+  it('a confirmed name conflict is reported once, as a conflict, not also as unverifiable', () => {
+    const r = checkAllergens(normalizeAllergens(['fish']), dishOf('Fish Fry', [], 'nonveg'));
+    expect(r.conflicts.map((c) => c.allergen)).toEqual(['fish']);
+    expect(r.unverifiable).toEqual([]);
+  });
+
+  it('tracked allergens with no recorded conflict are not unverifiable', () => {
+    const r = checkAllergens(normalizeAllergens(['peanut', 'soy']), dishOf('Plain Rice', []));
+    expect(r.conflicts).toEqual([]);
+    expect(r.unverifiable).toEqual([]);
   });
 
   it('matches an unknown allergen literally against the dish name', () => {
@@ -140,9 +157,9 @@ describe('checkAllergens', () => {
   });
 
   it('never treats an empty allergen list as a safety claim for untracked allergens', () => {
-    const r = checkAllergens(normalizeAllergens(['sesame']), dishOf('Plain Rice', []));
+    const r = checkAllergens(normalizeAllergens(['sesame', 'kiwi']), dishOf('Plain Rice', []));
     expect(r.conflicts).toEqual([]);
-    expect(r.advisories.map((a) => a.code)).toContain('ALLERGEN_NOT_TRACKED');
+    expect(r.unverifiable.map((u) => u.allergen)).toEqual(['kiwi', 'sesame']);
   });
 
   it('adds a peanut note for tree-nut users and vice versa (no block)', () => {

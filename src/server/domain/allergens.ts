@@ -11,8 +11,17 @@ import { ALLERGEN_TOKENS, isAllergenToken } from './types.js';
  *      `veg_type`      an egg allergy also excludes dishes whose veg_type is "egg"
  *      `name_keyword`  untracked allergens (e.g. fish) and every literal user term are matched
  *                      against dish names with whole-word rules. This only ever blocks more.
- *  - Absence of a recorded allergen is NOT a safety guarantee; untracked user allergens always
- *    produce an ALLERGEN_NOT_TRACKED advisory on dishes that are not blocked.
+ *  - Absence of a recorded allergen is NOT a safety guarantee.
+ *
+ * Every user allergen therefore lands in exactly one of three classes per dish:
+ *   confirmed conflict      recorded token, or a supplementary rule matched   → ALLERGEN_CONFLICT
+ *   no recorded conflict    tracked token, not recorded on this dish          → allowed (caveat:
+ *                           the dataset's lists may be incomplete; no cross-contact data)
+ *   unverifiable            untracked allergen (fish, sesame, mustard, or any unrecognised
+ *                           term) with no name match: a missing keyword proves nothing
+ *                                                                              → ALLERGEN_UNVERIFIABLE
+ * ALLERGEN_UNVERIFIABLE is a hard block for cart and checkout, exactly like a conflict; no
+ * approval or acknowledgement can override it (decision D49).
  */
 
 export class AllergenInputError extends Error {
@@ -209,14 +218,24 @@ export interface AllergenConflict {
   readonly message: string;
 }
 
+/** An untracked allergen the dataset cannot verify for this dish (no name match found). */
+export interface AllergenUnverifiable {
+  readonly code: 'ALLERGEN_UNVERIFIABLE';
+  readonly allergen: string;
+  readonly source: 'untracked';
+  readonly message: string;
+}
+
 export interface AllergenAdvisory {
-  readonly code: 'ALLERGEN_NOT_TRACKED' | 'PEANUT_TREE_NUT_NOTE';
+  readonly code: 'PEANUT_TREE_NUT_NOTE';
   readonly allergen: string;
   readonly message: string;
 }
 
 export interface AllergenCheck {
   readonly conflicts: readonly AllergenConflict[];
+  /** Untracked allergens without a confirmed conflict: safety cannot be established. */
+  readonly unverifiable: readonly AllergenUnverifiable[];
   readonly advisories: readonly AllergenAdvisory[];
 }
 
@@ -285,15 +304,23 @@ export function checkAllergens(
     }
   }
 
+  const unverifiable: AllergenUnverifiable[] = [];
+  for (const u of allergens.untracked) {
+    if (blockedTerms.has(u.term)) continue;
+    const name = u.term.replace(/_/g, ' ');
+    unverifiable.push({
+      code: 'ALLERGEN_UNVERIFIABLE',
+      allergen: u.term,
+      source: 'untracked',
+      message:
+        `The catalogue does not record ${name}, so ${dish.name} cannot be confirmed free of it. ` +
+        `Dishes cannot be added or ordered while ${name} is on your allergy list; check ` +
+        `ingredients with the restaurant, or correct your profile if ${name} was added by mistake.`,
+    });
+  }
+
   const advisories: AllergenAdvisory[] = [];
   if (conflicts.length === 0) {
-    for (const u of allergens.untracked) {
-      advisories.push({
-        code: 'ALLERGEN_NOT_TRACKED',
-        allergen: u.term,
-        message: `The dataset does not record ${u.term.replace(/_/g, ' ')}; this dish cannot be verified for it`,
-      });
-    }
     if (allergens.tracked.includes('tree_nut') && recorded.has('peanut')) {
       advisories.push({
         code: 'PEANUT_TREE_NUT_NOTE',
@@ -309,7 +336,7 @@ export function checkAllergens(
       });
     }
   }
-  return { conflicts, advisories };
+  return { conflicts, unverifiable, advisories };
 }
 
 function label(token: AllergenToken): string {

@@ -51,15 +51,12 @@ describe('searchCatalog: hard rules', () => {
     expect(dishIds(out)).not.toContain('D9007');
   });
 
-  it('blocks fish by name and reports fish as unverified', () => {
+  it('an untracked allergen makes every dish unverifiable: no results, explained', () => {
     const out = searchCatalog(ctx(profile('nonveg', 'Bengaluru', ['fish'])), wide);
-    expect(dishIds(out)).not.toContain('D9005');
+    expect(dishIds(out)).toEqual([]);
     expect(out.profile_applied.unverified_allergens).toEqual(['fish']);
-    const advisories = out.results.flatMap((r) =>
-      r.matching_dishes.flatMap((d) => d.advisories.map((a) => a.code)),
-    );
-    expect(advisories.length).toBeGreaterThan(0);
-    expect(new Set(advisories)).toEqual(new Set(['ALLERGEN_NOT_TRACKED']));
+    expect(out.empty_reason?.code).toBe('ALLERGEN_UNVERIFIABLE');
+    expect(out.notices.join(' ')).toMatch(/cannot be added or ordered/);
   });
 });
 

@@ -6,7 +6,9 @@
 - **M0:** Hono service skeleton (`/healthz`, truthful `/readyz`), static SPA serving, structured logging with redaction, graceful shutdown, hash-verified dataset fetch, and CI.
 - **M1:** PostgreSQL schema and migrations, idempotent catalogue ingestion, the in-memory catalogue, and the deterministic diet, allergen, money and safety rules, ETA and search. Details and deviations from the design tables below are in **[M1_DATA_AND_SAFETY.md](M1_DATA_AND_SAFETY.md)**.
 
-Everything else below is **planned**. Version corrections are in `docs/DECISION_LOG.md` D30–D37; M1 decisions are D38–D47.
+- **M2:** authentication (scrypt, hashed bearer tokens, session cookie with CSRF checks), `POST /api/eval/token`, profile and addresses, the cart service, preview with persisted approval challenges, single-use confirmations, the 18-step placement transaction, the persisted lifecycle and cancellation, and the REST API. Details, diagrams and deviations are in **[M2_COMMERCE_AND_CHECKOUT.md](M2_COMMERCE_AND_CHECKOUT.md)**.
+
+Everything else below is **planned** (MCP M3, Genie M4, UI M5, evaluation M6). Version corrections are in `docs/DECISION_LOG.md` D30–D37; M1 decisions are D38–D47; M2 decisions are D48–D63.
 
 > **Schema note (M1):** the ER table in §3 is the R02 design. The implemented schema (`src/server/db/schema.ts`) differs in documented ways:
 > - Confirmation and token hashes are `token_hash`.
@@ -15,6 +17,8 @@ Everything else below is **planned**. Version corrections are in `docs/DECISION_
 > - The `preview_challenges`, `genie_*` and `tool_audit` tables are deferred to the milestones that write them.
 >
 > See M1_DATA_AND_SAFETY.md §2.
+>
+> **Schema note (M2):** the R02 `preview_challenges` table is implemented as `approval_challenges` (bound to cart and profile versions, lines hash, address hash and total). `carts` gained `explicit_limit_paise` and `limit_set_at`. `users` gained `email` and `password_hash` (web users only). `orders` gained `status`, `eta_minutes`, `estimated_delivery_at` and `cancel_reason`. Lifecycle offsets differ from §4 below: see M2_COMMERCE_AND_CHECKOUT.md §10. Advancement happens on read and also in a 5-second sweeper, and both are idempotent.
 
 **Details live in the research files**
 - Contracts: `research/R02_MCP_AND_TOOL_CONTRACTS.md` and `research/R02_TOOL_SCHEMAS.json`
@@ -153,7 +157,7 @@ sequenceDiagram
   A-->>G: tool result scoped to userId
 ```
 
-**Web users:** `POST /api/auth/signup` or `/login` checks the scrypt hash, then sets a `session` cookie (httpOnly, Secure, SameSite=Lax). Each `/api/chat` request mints a 15-minute `genie` token for Genie's loopback MCP client. `/connect` lets a signed-in user mint their own `mcp` token.
+**Web users (M2: the route is `/api/auth/register`, not `signup`):** `POST /api/auth/signup` or `/login` checks the scrypt hash, then sets a `session` cookie (httpOnly, Secure, SameSite=Lax). Each `/api/chat` request mints a 15-minute `genie` token for Genie's loopback MCP client. `/connect` lets a signed-in user mint their own `mcp` token.
 
 ## 6. MCP request lifecycle
 

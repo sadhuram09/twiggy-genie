@@ -58,6 +58,11 @@ export const cuisineEnum = pgEnum('cuisine', [
 export const dietEnum = pgEnum('diet', ['veg', 'jain', 'eggetarian', 'nonveg']);
 export const vegTypeEnum = pgEnum('veg_type', ['veg', 'egg', 'nonveg']);
 export const tokenKindEnum = pgEnum('token_kind', ['session', 'mcp', 'genie']);
+export const challengeStatusEnum = pgEnum('challenge_status', [
+  'pending',
+  'acknowledged',
+  'invalidated',
+]);
 export const confirmationStatusEnum = pgEnum('confirmation_status', [
   'issued',
   'used',
@@ -178,10 +183,26 @@ export const users = pgTable(
     id: uuid('id').primaryKey().defaultRandom(),
     /** How the user was created: the evaluation token endpoint or the web sign-up flow. */
     origin: text('origin').notNull(),
+    /** Lowercased login e-mail (web users only). */
+    email: text('email'),
+    /** scrypt PHC-style string (web users only); never returned by any endpoint. */
+    passwordHash: text('password_hash'),
     createdAt: createdAt(),
     disabledAt: timestamp('disabled_at', { withTimezone: true }),
   },
-  (t) => [check('users_origin_known', sql`${t.origin} in ('eval', 'web')`)],
+  (t) => [
+    check('users_origin_known', sql`${t.origin} in ('eval', 'web')`),
+    uniqueIndex('users_email_key').on(t.email),
+    check(
+      'users_email_format',
+      sql`${t.email} is null or (${t.email} = lower(${t.email}) and char_length(${t.email}) between 3 and 254 and ${t.email} like '%_@_%')`,
+    ),
+    // Web users always have credentials; evaluation users never do (token-only).
+    check(
+      'users_credentials_by_origin',
+      sql`(${t.origin} = 'web') = (${t.email} is not null and ${t.passwordHash} is not null) and (${t.origin} = 'web' or (${t.email} is null and ${t.passwordHash} is null))`,
+    ),
+  ],
 );
 
 export const authTokens = pgTable(
@@ -258,6 +279,8 @@ export const addresses = pgTable(
     city: cityEnum('city').notNull(),
     lat: doublePrecision('lat'),
     lng: doublePrecision('lng'),
+    /** `simulated`: created by the evaluation endpoint at the assumed city centre (no real address). */
+    source: text('source').notNull().default('user'),
     isDefault: boolean('is_default').notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -268,6 +291,7 @@ export const addresses = pgTable(
       .where(sql`${t.isDefault}`),
     index('addresses_user_idx').on(t.userId),
     check('addresses_label_len', sql`char_length(${t.label}) between 1 and 40`),
+    check('addresses_source_known', sql`${t.source} in ('user', 'simulated')`),
     check('addresses_line1_len', sql`char_length(${t.line1}) between 1 and 200`),
     check(
       'addresses_coordinates_valid',
@@ -290,13 +314,25 @@ export const carts = pgTable(
     restaurantId: text('restaurant_id').references(() => restaurants.id, { onDelete: 'restrict' }),
     /** Incremented on every mutation; previews bind to it (optimistic concurrency). */
     version: integer('version').notNull().default(0),
+    /**
+     * Explicit spending limit the user stated for the current task (hard, inclusive). Persisted
+     * so a later call that omits it cannot drop it. Tool calls may set or lower it; only the
+     * authenticated user's own session can raise or clear it. Reset when an order is placed.
+     */
+    explicitLimitPaise: integer('explicit_limit_paise'),
+    limitSetAt: timestamp('limit_set_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     uniqueIndex('carts_user_key').on(t.userId),
     unique('carts_id_restaurant_key').on(t.id, t.restaurantId),
+    unique('carts_id_user_key').on(t.id, t.userId),
     check('carts_version_nonneg', sql`${t.version} >= 0`),
+    check(
+      'carts_explicit_limit_valid',
+      sql`(${t.explicitLimitPaise} is null) = (${t.limitSetAt} is null) and coalesce(${t.explicitLimitPaise} > 0, true)`,
+    ),
   ],
 );
 
@@ -331,6 +367,51 @@ export const cartItems = pgTable(
 );
 
 // ───────────────────────────── Checkout ─────────────────────────────
+
+/**
+ * Approval challenges (over_default_budget, high_value_over_2000). A preview that needs an
+ * approval issues a `pending` challenge bound to the exact cart, profile, address and total;
+ * an acknowledgement counts only against such a challenge, so a client cannot skip the
+ * question by acknowledging on its first call. Diet and allergen problems never get one.
+ */
+export const approvalChallenges = pgTable(
+  'approval_challenges',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id').notNull(),
+    cartId: uuid('cart_id').notNull(),
+    cartVersion: integer('cart_version').notNull(),
+    profileVersion: integer('profile_version').notNull(),
+    linesHash: bytea('lines_hash').notNull(),
+    addressHash: bytea('address_hash').notNull(),
+    totalPaise: integer('total_paise').notNull(),
+    code: text('code').notNull(),
+    status: challengeStatusEnum('status').notNull().default('pending'),
+    createdAt: createdAt(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+  },
+  (t) => [
+    foreignKey({
+      name: 'approval_challenges_cart_owner_fk',
+      columns: [t.cartId, t.userId],
+      foreignColumns: [carts.id, carts.userId],
+    }).onDelete('cascade'),
+    index('approval_challenges_user_cart_idx').on(t.userId, t.cartId),
+    check(
+      'approval_challenges_code_known',
+      sql`${t.code} in ('over_default_budget', 'high_value_over_2000')`,
+    ),
+    check('approval_challenges_total_positive', sql`${t.totalPaise} > 0`),
+    check('approval_challenges_lines_hash_len', sql`octet_length(${t.linesHash}) = 32`),
+    check('approval_challenges_address_hash_len', sql`octet_length(${t.addressHash}) = 32`),
+    check('approval_challenges_expiry_after_create', sql`${t.expiresAt} > ${t.createdAt}`),
+    check(
+      'approval_challenges_resolved_iff_not_pending',
+      sql`(${t.status} = 'pending') = (${t.resolvedAt} is null)`,
+    ),
+  ],
+);
 
 export const confirmations = pgTable(
   'confirmations',
@@ -415,7 +496,13 @@ export const orders = pgTable(
     /** Simulated lifecycle schedule (status → offset seconds), materialised on read. */
     schedule: jsonb('schedule').notNull(),
     placedAt: timestamp('placed_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Current lifecycle status (also recorded as events); terminal states are final. */
+    status: orderStatusEnum('status').notNull().default('PLACED'),
+    statusUpdatedAt: timestamp('status_updated_at', { withTimezone: true }).notNull().defaultNow(),
+    etaMinutes: smallint('eta_minutes').notNull(),
+    estimatedDeliveryAt: timestamp('estimated_delivery_at', { withTimezone: true }).notNull(),
     cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    cancelReason: text('cancel_reason'),
   },
   (t) => [
     uniqueIndex('orders_confirmation_key').on(t.confirmationId),
@@ -439,6 +526,18 @@ export const orders = pgTable(
       'orders_cancel_after_place',
       sql`${t.cancelledAt} is null or ${t.cancelledAt} >= ${t.placedAt}`,
     ),
+    check(
+      'orders_cancelled_iff_status',
+      sql`(${t.status} = 'CANCELLED') = (${t.cancelledAt} is not null)`,
+    ),
+    check('orders_eta_range', sql`${t.etaMinutes} between 0 and 1440`),
+    check(
+      'orders_cancel_reason_len',
+      sql`${t.cancelReason} is null or char_length(${t.cancelReason}) <= 200`,
+    ),
+    index('orders_active_idx')
+      .on(t.status)
+      .where(sql`${t.status} not in ('DELIVERED', 'CANCELLED')`),
   ],
 );
 

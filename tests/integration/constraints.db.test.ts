@@ -217,9 +217,9 @@ describe.skipIf(!testDatabaseUrl)('database constraints (synthetic catalogue)', 
       const orderId = `ord_${randomBytes(9).toString('base64url')}`;
       await sql.begin(async (tx) => {
         await tx`insert into orders (id, user_id, confirmation_id, restaurant_id, address_snapshot,
-                   subtotal_paise, total_paise, schedule)
+                   subtotal_paise, total_paise, schedule, eta_minutes, estimated_delivery_at)
                  values (${orderId}, ${userId}, ${confirmationId}, 'R801', ${JSON.stringify({ line1: 'x' })},
-                   25000, 25000, ${JSON.stringify({ ACCEPTED: 60 })})`;
+                   25000, 25000, ${JSON.stringify({ ACCEPTED: 60 })}, 30, now() + interval '30 minutes')`;
         await tx`insert into order_items (order_id, line_no, dish_id, dish_name, veg_type, allergens,
                    unit_price_paise, quantity, line_total_paise)
                  values (${orderId}, 1, 'D8001', 'Bowl D8001', 'veg', '{soy}', 25000, 1, 25000)`;
@@ -231,8 +231,8 @@ describe.skipIf(!testDatabaseUrl)('database constraints (synthetic catalogue)', 
       const { userId, confirmationId } = await placedOrder();
       await expectSqlState(
         sql`insert into orders (id, user_id, confirmation_id, restaurant_id, address_snapshot,
-              subtotal_paise, total_paise, schedule)
-            values ('ord_duplicate01', ${userId}, ${confirmationId}, 'R801', '{}', 25000, 25000, '{}')`,
+              subtotal_paise, total_paise, schedule, eta_minutes, estimated_delivery_at)
+            values ('ord_duplicate01', ${userId}, ${confirmationId}, 'R801', '{}', 25000, 25000, '{}', 30, now())`,
         SQLSTATE.uniqueViolation,
       );
     });
@@ -242,8 +242,8 @@ describe.skipIf(!testDatabaseUrl)('database constraints (synthetic catalogue)', 
       const otherUser = await newUser();
       await expectSqlState(
         sql`insert into orders (id, user_id, confirmation_id, restaurant_id, address_snapshot,
-              subtotal_paise, total_paise, schedule)
-            values ('ord_crossuser1', ${otherUser}, ${confirmationId}, 'R801', '{}', 25000, 25000, '{}')`,
+              subtotal_paise, total_paise, schedule, eta_minutes, estimated_delivery_at)
+            values ('ord_crossuser1', ${otherUser}, ${confirmationId}, 'R801', '{}', 25000, 25000, '{}', 30, now())`,
         // unique (one order per confirmation) is checked first for a reused confirmation;
         // a fresh confirmation of another user hits the ownership FK (next test).
         SQLSTATE.uniqueViolation,
@@ -253,8 +253,8 @@ describe.skipIf(!testDatabaseUrl)('database constraints (synthetic catalogue)', 
       const victimConfirmation = await newConfirmation(victim, victimCart);
       await expectSqlState(
         sql`insert into orders (id, user_id, confirmation_id, restaurant_id, address_snapshot,
-              subtotal_paise, total_paise, schedule)
-            values ('ord_crossuser2', ${otherUser}, ${victimConfirmation}, 'R801', '{}', 25000, 25000, '{}')`,
+              subtotal_paise, total_paise, schedule, eta_minutes, estimated_delivery_at)
+            values ('ord_crossuser2', ${otherUser}, ${victimConfirmation}, 'R801', '{}', 25000, 25000, '{}', 30, now())`,
         SQLSTATE.foreignKeyViolation,
       );
     });
@@ -293,8 +293,8 @@ describe.skipIf(!testDatabaseUrl)('database constraints (synthetic catalogue)', 
         sql`delete from orders where id = ${orderId}`,
         SQLSTATE.restrictViolation,
       );
-      // Cancellation is the one permitted change, and only once.
-      await sql`update orders set cancelled_at = now() where id = ${orderId}`;
+      // Cancellation (with its status) is the one permitted snapshot change, and only once.
+      await sql`update orders set status = 'CANCELLED', cancelled_at = now() where id = ${orderId}`;
       await expectSqlState(
         sql`update orders set cancelled_at = now() + interval '1 hour' where id = ${orderId}`,
         SQLSTATE.restrictViolation,
@@ -318,6 +318,53 @@ describe.skipIf(!testDatabaseUrl)('database constraints (synthetic catalogue)', 
         sql`insert into order_status_events (order_id, status, source) values (${orderId}, 'ACCEPTED', 'restaurant_note')`,
         SQLSTATE.checkViolation,
       );
+    });
+  });
+
+  describe('M2 identity, limits and challenges', () => {
+    it('ties credentials to the user origin (web has them, evaluation users never do)', async () => {
+      await expectSqlState(sql`insert into users (origin) values ('web')`, SQLSTATE.checkViolation);
+      await expectSqlState(
+        sql`insert into users (origin, email, password_hash) values ('eval', 'a@b.co', 'scrypt$x')`,
+        SQLSTATE.checkViolation,
+      );
+      await expectSqlState(
+        sql`insert into users (origin, email, password_hash) values ('web', 'Upper@b.co', 'scrypt$x')`,
+        SQLSTATE.checkViolation,
+      );
+      await sql`insert into users (origin, email, password_hash) values ('web', 'one@b.co', 'scrypt$x')`;
+      await expectSqlState(
+        sql`insert into users (origin, email, password_hash) values ('web', 'one@b.co', 'scrypt$y')`,
+        SQLSTATE.uniqueViolation,
+      );
+    });
+
+    it('stores an explicit spending limit only as a positive amount with its timestamp', async () => {
+      const cartId = await newCart(await newUser(), null);
+      await expectSqlState(
+        sql`update carts set explicit_limit_paise = 50000 where id = ${cartId}`,
+        SQLSTATE.checkViolation,
+      );
+      await expectSqlState(
+        sql`update carts set explicit_limit_paise = 0, limit_set_at = now() where id = ${cartId}`,
+        SQLSTATE.checkViolation,
+      );
+      await sql`update carts set explicit_limit_paise = 50000, limit_set_at = now() where id = ${cartId}`;
+    });
+
+    it('accepts only the two approval codes, bound to the owner of the cart', async () => {
+      const userId = await newUser();
+      const cartId = await newCart(userId, null);
+      const insert = (code: string, owner: string) =>
+        sql`insert into approval_challenges (user_id, cart_id, cart_version, profile_version, lines_hash,
+              address_hash, total_paise, code, expires_at)
+            values (${owner}, ${cartId}, 0, 1, ${hash()}, ${hash()}, 250001, ${code}, now() + interval '10 minutes')`;
+      await expectSqlState(insert('diet_override', userId), SQLSTATE.checkViolation);
+      await expectSqlState(
+        insert('high_value_over_2000', await newUser()),
+        SQLSTATE.foreignKeyViolation,
+      );
+      await insert('high_value_over_2000', userId);
     });
   });
 });

@@ -52,7 +52,11 @@ export type OptionalFilter =
   'query' | 'cuisine' | 'max_price_inr' | 'min_rating' | 'max_eta_minutes' | 'spice';
 
 export type EmptyReasonCode =
-  'NO_MATCH' | 'CUISINE_NOT_IN_CITY' | 'ALL_MATCHES_CONFLICT_WITH_PROFILE' | 'ALL_MATCHES_CLOSED';
+  | 'NO_MATCH'
+  | 'CUISINE_NOT_IN_CITY'
+  | 'ALL_MATCHES_CONFLICT_WITH_PROFILE'
+  | 'ALL_MATCHES_CLOSED'
+  | 'ALLERGEN_UNVERIFIABLE';
 
 export interface SearchOutput {
   profile_applied: {
@@ -203,7 +207,7 @@ export function searchCatalog(ctx: SearchContext, rawInput: SearchInput): Search
   const effective: ShopperProfile = { ...profile, diet, allergens };
   for (const u of allergens.untracked) {
     notices.push(
-      `The dataset does not record ${u.term.replace(/_/g, ' ')}; results cannot be verified for it.`,
+      `The catalogue does not record ${u.term.replace(/_/g, ' ')}; no dish can be confirmed free of it, so dishes cannot be added or ordered while it is on your allergy list.`,
     );
   }
 
@@ -368,6 +372,12 @@ function explainEmpty(
   }
   if (filterMatches.every((c) => !c.restaurant.isOpen)) {
     return { code: 'ALL_MATCHES_CLOSED', blocking_filters: [], relaxation_options };
+  }
+  const openMatches = filterMatches.filter((c) => c.restaurant.isOpen);
+  if (
+    openMatches.some((c) => c.evaluation.violations.some((v) => v.code === 'ALLERGEN_UNVERIFIABLE'))
+  ) {
+    return { code: 'ALLERGEN_UNVERIFIABLE', blocking_filters: [], relaxation_options };
   }
   return { code: 'ALL_MATCHES_CONFLICT_WITH_PROFILE', blocking_filters: [], relaxation_options };
 }

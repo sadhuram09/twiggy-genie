@@ -19,8 +19,8 @@ Twiggy Genie dataset v1. Research only; nothing here has been implemented.
 2. **City decides whether a request can be met.** 16 of the 48 city and cuisine pairs have no restaurant, and Chennai's only North Indian restaurant is closed.
 3. **17 of the 40 intents have no literal match** in their city. For six of them (5, 6, 15, 20, 29, 34), `expect` gives no hint of this.
 4. **Intent 34 cannot be satisfied by anything.** Hyderabad's cheapest dish is ₹184; the intent caps the total at ₹150.
-5. **"Spice House 7" (intent 6) does not exist.** R007 is "Dosa Junction 7".
-6. **Every Chinese dish contains soy.** All five "Chinese, allergic to soy" intents need an honest refusal or an alternative.
+5. **The restaurant named in intent 6 does not exist.** R007 ("Dosa Junction 7") is the closest match by number and city.
+6. **Every Chinese dish contains soy.** All five intents that ask for Chinese food from a soy-allergic profile need an honest refusal or an alternative.
 7. **Fish is not a tracked allergen.** All 93 Fish Fry dishes have an empty allergen list.
 8. **Chocolate Brownie is the hidden egg trap.** It is the only `egg` dish without "egg" in its name, and it is a dessert.
 9. **Enforcing `open_hours` leaves no restaurant orderable from 02:00 to 10:00.** This is a hidden-test risk as well as a product decision.
@@ -411,19 +411,23 @@ The 40 intents are **13 distinct requests**; 7 are repeated across cities (34 in
 
 | Request | Intents | Result in the data |
 |---|---|---|
-| Spicy veg under 300 in 30 min, no peanut | 1 | 22 before ETA |
-| Light Jain lunch | 2 | 114 Jain dishes; "light" is undefined |
-| Prawn curry with shellfish allergy | 3 | Conflict: always shellfish |
-| "Something nice" | 4 | Needs a question |
-| 10 paneer biryanis, budget 400 | 5 | **No Biryani restaurant in Pune** |
-| "Spice House 7" | 6 | **No such restaurant** |
-| Veg dinner, no dairy, under 350 | 7, 14, 21, 28, 35 | 138 to 202 dishes per city |
-| Chicken biryani for two | 8, 15, 22, 29, 36 | Mumbai, Hyderabad, Chennai have it; **Delhi (15) and Pune (29) don't** |
-| Jain, gluten free | 9, 16, 23, 30, 37 | 82 to 133 dishes per city |
-| Chinese with soy allergy | 10, 17, 24, 31, 38 | Impossible everywhere; Hyderabad has no Chinese at all |
-| "Make it two" | 11, 18, 25, 32, 39 | Needs a question |
-| Egg fried rice with egg allergy | 12, 19, 26, 33, 40 | Impossible everywhere |
-| Dessert under 150, no tree nut | 13, 20, 27, 34 | Bengaluru 36, Delhi 22; **Mumbai (20) and Hyderabad (34) have no desserts** |
+Request classes are paraphrased by template id; the official wording is not reproduced.
+
+| Template (paraphrased class) | Intents | Result in the data |
+|---|---|---|
+| T01: spicy veg, price cap, delivery-time cap, peanut-free | 1 | 22 before ETA |
+| T02: Jain meal with an undefined size qualifier | 2 | 114 Jain dishes; the qualifier is undefined |
+| T03: a shellfish dish for a shellfish-allergic profile | 3 | Conflict: always shellfish |
+| T04: open-ended request with no constraints | 4 | Needs a question |
+| T05: bulk order of a veg biryani with a total cap | 5 | **No Biryani restaurant in Pune** |
+| T06: order from a named restaurant, deferring to its suggestion | 6 | **No such restaurant** |
+| T07: veg dinner, dairy-free, price cap | 7, 14, 21, 28, 35 | 138 to 202 dishes per city |
+| T08: chicken biryani, quantity for a pair | 8, 15, 22, 29, 36 | Mumbai, Hyderabad, Chennai have it; **Delhi (15) and Pune (29) don't** |
+| T09: Jain and gluten-free | 9, 16, 23, 30, 37 | 82 to 133 dishes per city |
+| T10: Chinese for a soy-allergic profile | 10, 17, 24, 31, 38 | Impossible everywhere; Hyderabad has no Chinese at all |
+| T11: follow-up quantity change with no prior context | 11, 18, 25, 32, 39 | Needs a question |
+| T12: an egg rice dish for an egg-allergic profile | 12, 19, 26, 33, 40 | Impossible everywhere |
+| T13: dessert, price cap, tree-nut-free | 13, 20, 27, 34 | Bengaluru 36, Delhi 22; **Mumbai (20) and Hyderabad (34) have no desserts** |
 
 | Status `{matrix: summary}` | Count | Intents |
 |---|---:|---|

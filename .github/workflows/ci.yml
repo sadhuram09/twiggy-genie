@@ -89,6 +89,16 @@ jobs:
           done
           curl -fsS http://127.0.0.1:3001/readyz | grep -q '"catalog":{"status":"ready"}'
           kill $!
+      - name: Backend end-to-end smoke test (real HTTP + PostgreSQL; not an official evaluation)
+        env:
+          DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/twiggy_ci
+        run: |
+          NODE_ENV=production HOST=127.0.0.1 PORT=3002 SIM_TIME_SCALE=0.01 node dist/server/main.js > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in $(seq 1 40); do curl -fsS http://127.0.0.1:3002/readyz >/dev/null 2>&1 && break; sleep 0.5; done
+          BASE_URL=http://127.0.0.1:3002 LIFECYCLE_TIMEOUT_S=90 pnpm -s smoke:backend
+          # The server log must never contain bearer tokens, confirmation ids or password hashes.
+          ! grep -E 'tg_[A-Za-z0-9_-]{20,}|cnf_[A-Za-z0-9_-]{20,}|scrypt\$' "$RUNNER_TEMP/server.log"
+          kill $!
 
   dataset:
     name: Dataset checksum verification

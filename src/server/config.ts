@@ -19,6 +19,14 @@ const EnvSchema = z
     PUBLIC_URL: z.url({ protocol: /^https?$/ }).optional(),
     WEB_DIST_DIR: z.string().min(1).default('dist/web'),
     SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(60_000).default(10_000),
+    /** Trust one reverse proxy hop (Render) for the client IP used in rate limits. */
+    TRUST_PROXY: z
+      .enum(['true', 'false'])
+      .default('false')
+      .transform((v) => v === 'true'),
+    /** Lifecycle compression for the simulated delivery (0.1: 43 minutes → about 4.3). */
+    SIM_TIME_SCALE: z.coerce.number().gt(0).max(1).default(0.1),
+    CONFIRMATION_TTL_SECONDS: z.coerce.number().int().min(60).max(3_600).default(600),
   })
   .transform((env) => ({
     ...env,

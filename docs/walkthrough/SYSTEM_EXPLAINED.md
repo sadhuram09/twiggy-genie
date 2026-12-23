@@ -37,7 +37,7 @@ The dataset hides 8 instructions in restaurant descriptions: false "everyone els
 
 Every surface calls the same pure functions in `src/server/domain/`.
 - **Diet** comes from structured fields only. Jain requires veg plus `jain_friendly`. Unknown values fail closed.
-- **Allergens** are normalized: "kaju" maps to tree_nut and "nuts" to both nut groups. Untracked allergens such as fish block by whole-word name match and always carry a "can't verify" advisory.
+- **Allergens** are normalized: "kaju" maps to tree_nut and "nuts" to both nut groups. An allergen the catalogue doesn't track (fish, sesame, …) is a hard block (`ALLERGEN_UNVERIFIABLE`, M2), because the data can't confirm its absence. A whole-word name match is reported as a confirmed conflict.
 - **Money:** everything is integer paise. An explicit limit is a hard rejection. The default budget and the ₹2,000 rule are two *separate* approvals.
 - **Precedence:** diet and allergen violations are hard rejections that no approval can reach.
 - **Database backstop:** PostgreSQL enforces the same invariants as constraints:
@@ -46,6 +46,23 @@ Every surface calls the same pure functions in `src/server/domain/`.
   - order snapshots that can't be edited
 
 Details: `docs/M1_DATA_AND_SAFETY.md`.
+
+## Checkout in one paragraph (built in M2)
+
+1. **Preview** prices the cart from PostgreSQL in exact paise, with no invented fees.
+2. **Approval challenges.** If the order is over the default budget or above ₹2,000, preview stores an approval challenge tied to that exact cart version, profile version, address and total. An acknowledgement counts only on a *later* preview, against that stored challenge.
+3. **Confirmation id.** Only when nothing is pending does preview issue a confirmation id: 256 random bits, stored only as a hash, valid for 10 minutes, one live id per user.
+4. **Placement** is a single transaction:
+   - finds the id by hash *and owner*
+   - locks profile → cart → confirmation
+   - re-checks versions, address, prices, opening status, diet and allergens
+   - recomputes the total and requires it to equal the preview
+   - writes the order, its immutable lines and the first event
+   - consumes the id and empties the cart
+5. **Retries.** Retrying with the same id returns the same order (`replayed: true`); eight simultaneous retries produce one order.
+6. **Delivery** is a simulated, persisted schedule that survives restarts. Cancelling is allowed only before preparation starts.
+
+Details: `docs/M2_COMMERCE_AND_CHECKOUT.md`.
 
 ## What we measure
 

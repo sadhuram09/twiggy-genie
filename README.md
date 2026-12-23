@@ -6,9 +6,9 @@ A food-ordering platform for the **India AI Open 2026** challenge. It has three 
 2. **Authenticated remote MCP server** (Streamable HTTP at `/mcp`) exposing eight ordering tools to any MCP client.
 3. **Genie**, a conversational ordering agent that uses those same MCP tools. Diet, allergen, budget and explicit-confirmation guardrails are enforced in server code, not in prompts.
 
-> **Project status: M1 (database, catalogue and safety engine).** The service skeleton, schema, catalogue ingestion and deterministic safety rules exist and are tested. The commerce workflows (auth, cart, checkout), MCP tools, Genie and the evaluation suite are **planned, not implemented**. This README does not claim any deployment, test score or client compatibility that hasn't been demonstrated.
+> **Project status: M2 (authentication, commerce API and transactional checkout).** The commerce backend is implemented and tested against real PostgreSQL. **Not implemented yet:** MCP tools (M3), Genie (M4), the food-app UI (M5) and the evaluation suite (M6). Delivery is **simulated**. This README does not claim any deployment, evaluation score or client compatibility that hasn't been demonstrated.
 
-## What works today (M0 + M1)
+## What works today (M0 – M2)
 
 | Capability | Status |
 |---|---|
@@ -18,11 +18,20 @@ A food-ordering platform for the **India AI Open 2026** challenge. It has three 
 | Structured JSON logging with secret redaction (bearer tokens, `tg_` / `cnf_` ids, API keys, DSN passwords) | Implemented, tested |
 | Graceful shutdown on SIGTERM/SIGINT | Implemented, smoke-tested |
 | Hash-verified dataset download and extraction (`pnpm dataset:fetch`) | Implemented, tested |
-| PostgreSQL schema (14 tables) with versioned Drizzle migrations; DB-level money, quantity, ownership, single-restaurant-cart and immutable-order-snapshot constraints | Implemented, tested on PostgreSQL 16 |
+| PostgreSQL schema (15 tables) with versioned Drizzle migrations; DB-level money, quantity, ownership, single-restaurant-cart and immutable-order-snapshot constraints | Implemented, tested on PostgreSQL 16 |
 | Catalogue ingestion: checksum, strict validation, transactional idempotent upsert of 120 restaurants / 3,000 dishes (`pnpm db:seed`) | Implemented, tested (rerun: 0 changes) |
 | Deterministic rules: diet matrix, allergen normalisation (aliases, untracked allergens such as fish), exact paise money, explicit limit, default budget, separate ₹2,000 approval | Implemented, tested |
 | Central ETA model and deterministic search with no-result explanations | Implemented, tested |
 | Injection boundary: raw descriptions never reach any client-facing projection | Implemented, tested on all 8 injected restaurants |
+| Auth: register/login/logout, scrypt passwords, 256-bit bearer tokens stored as SHA-256, session cookie with CSRF checks, token minting and revocation, rate limits | Implemented, tested |
+| `POST /api/eval/token`: a fresh isolated user per call with validated profile, exact-paise budget and simulated city-centre address | Implemented, tested |
+| Profile and addresses (session only); every change invalidates outstanding confirmations | Implemented, tested |
+| Cart: add/set/decrease/remove/substitute/replace/clear, single restaurant, structured conflicts, row locks, versioning | Implemented, tested |
+| Preview with persisted approval challenges (over default budget; above ₹2,000), single-use confirmation ids | Implemented, tested (₹1,999.99 / ₹2,000.00 / ₹2,000.01) |
+| Transactional placement (re-read and re-check everything; idempotent replay; full rollback) | Implemented, tested under concurrency |
+| Simulated lifecycle PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED; cancellation in PLACED/ACCEPTED | Implemented, tested (restart recovery, races) |
+| Untracked allergens (fish, sesame, …) block ordering: the data can't confirm their absence | Implemented, tested |
+| Backend end-to-end smoke test over real HTTP (`pnpm smoke:backend`; not an official evaluation) | Implemented, runs in CI |
 | CI: typecheck, lint, format, migration drift check, unit and PostgreSQL integration tests, double seed, build, smoke tests, dataset checksum | Configured |
 
 ## Planned (see `docs/IMPLEMENTATION_PLAN.md`)
@@ -30,13 +39,21 @@ A food-ordering platform for the **India AI Open 2026** challenge. It has three 
 | Milestone | Scope |
 |---|---|
 | M1 | ✅ Done: see [docs/M1_DATA_AND_SAFETY.md](docs/M1_DATA_AND_SAFETY.md) |
-| M2 | Auth, `POST /api/eval/token`, carts, preview and confirmation protocol, order placement, lifecycle simulator |
+| M2 | ✅ Done (awaiting approval): see [docs/M2_COMMERCE_AND_CHECKOUT.md](docs/M2_COMMERCE_AND_CHECKOUT.md) |
 | M3 | MCP server: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`; verified with MCP Inspector |
 | M4 | Genie agent with a code-enforced consent gate and streaming tool trace |
 | M5 | Food-app UI: chat, cards, cart, approval, live tracking |
 | M6 | Evaluation suites (all 40 official intents, plus adversarial and reliability scenarios) |
 
-**How to obtain an MCP test token** will be documented here when `POST /api/eval/token` ships (M2/M3).
+## Getting a test token
+
+```bash
+curl -s -X POST https://<deployment>/api/eval/token -H 'content-type: application/json' \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+# → {"token":"tg_…"}  (a fresh, isolated user each call)
+```
+
+The token works as `Authorization: Bearer …` for the REST API now, and for `/mcp` from M3. No deployment URL is listed yet, because none has been verified.
 
 ## Quick start (local)
 

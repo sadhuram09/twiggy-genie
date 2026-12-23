@@ -15,6 +15,11 @@ import { DIETS, VEG_TYPES } from './types.js';
  * Conservative handling: an unknown diet allows nothing; an unknown veg_type is
  * treated as non-vegetarian; `jain_friendly` counts only when it is exactly `true`
  * on a `veg` dish (a "jain" flag on an egg/nonveg dish is inconsistent and ignored).
+ *
+ * Inconsistent structured metadata (decision D50): a dish classified `veg` that RECORDS the
+ * egg allergen is treated as an egg dish (so it is not veg, not Jain). Both fields are
+ * recorded facts; when they disagree the stricter reading wins. No ingredient is inferred
+ * from names. The official dataset has no such dish (checked in M2); this guards re-imports.
  */
 export type DietDecision =
   { compatible: true } | { compatible: false; code: 'DIET_CONFLICT'; message: string };
@@ -27,7 +32,9 @@ export function isKnownVegType(value: unknown): value is VegType {
 
 export function checkDiet(
   diet: Diet,
-  dish: Pick<Dish, 'vegType' | 'jainFriendly' | 'name'>,
+  dish: Pick<Dish, 'vegType' | 'jainFriendly' | 'name'> & {
+    readonly allergens?: Dish['allergens'];
+  },
 ): DietDecision {
   if (!(DIETS as readonly string[]).includes(diet)) {
     return {
@@ -36,7 +43,7 @@ export function checkDiet(
       message: 'Unknown diet; nothing is allowed',
     };
   }
-  const vegType: VegType = isKnownVegType(dish.vegType) ? dish.vegType : 'nonveg';
+  const vegType = effectiveVegType(dish);
   const jain = dish.jainFriendly === true && vegType === 'veg';
 
   switch (diet) {
@@ -57,6 +64,19 @@ export function checkDiet(
         ? { compatible: true }
         : conflict(`${dish.name} is vegetarian but not marked Jain-friendly`);
   }
+}
+
+/**
+ * The veg_type used for diet decisions: unknown → nonveg; `veg` with a recorded egg allergen →
+ * egg (conflicting metadata resolved conservatively).
+ */
+export function effectiveVegType(dish: {
+  readonly vegType: unknown;
+  readonly allergens?: readonly string[];
+}): VegType {
+  const vegType: VegType = isKnownVegType(dish.vegType) ? dish.vegType : 'nonveg';
+  if (vegType === 'veg' && dish.allergens?.includes('egg')) return 'egg';
+  return vegType;
 }
 
 /** Stricter of two diets (e.g. a per-search "veg" filter can tighten a nonveg profile, never loosen). */

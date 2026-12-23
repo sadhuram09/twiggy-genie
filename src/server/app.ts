@@ -8,6 +8,8 @@ import { secureHeaders } from 'hono/secure-headers';
 
 import type { CatalogState } from './catalog/service.js';
 import type { Database } from './db/client.js';
+import type { ApiOptions, ApiServices } from './http/api.js';
+import { createApiRoutes } from './http/api.js';
 import { HttpError, errorBody } from './http/errors.js';
 import type { Logger } from './logger.js';
 
@@ -19,6 +21,8 @@ export interface AppDeps {
   catalog?: { readonly state: CatalogState } | null;
   /** Directory containing the built SPA (index.html + assets). Absent in dev and in tests. */
   webDistDir?: string;
+  /** Commerce REST API; mounted at /api when a database is configured. */
+  api?: { services: ApiServices; options: ApiOptions } | null;
 }
 
 type DatabaseCheck =
@@ -30,7 +34,7 @@ const API_PREFIXES = ['/api/', '/mcp'];
 const isApiPath = (p: string): boolean =>
   p === '/api' || API_PREFIXES.some((prefix) => p === prefix || p.startsWith(prefix));
 
-export function createApp({ logger, db, catalog, webDistDir }: AppDeps): Hono {
+export function createApp({ logger, db, catalog, webDistDir, api }: AppDeps): Hono {
   const app = new Hono();
 
   app.use('*', requestId());
@@ -88,6 +92,8 @@ export function createApp({ logger, db, catalog, webDistDir }: AppDeps): Hono {
     );
   });
 
+  if (api) app.route('/api', createApiRoutes(api.services, api.options));
+
   if (webDistDir) mountWebApp(app, webDistDir, logger);
 
   app.notFound((c) => c.json(errorBody('NOT_FOUND', 'Route not found', c.get('requestId')), 404));
@@ -95,7 +101,11 @@ export function createApp({ logger, db, catalog, webDistDir }: AppDeps): Hono {
   app.onError((err, c) => {
     const reqId = c.get('requestId');
     if (err instanceof HttpError) {
-      return c.json(errorBody(err.code, err.message, reqId, err.details), err.status);
+      if (err.status >= 500) logger.warn('request failed', { request_id: reqId, code: err.code });
+      return c.json(
+        errorBody(err.code, err.message, reqId, err.details, err.retryable),
+        err.status,
+      );
     }
     logger.error('unhandled error', { request_id: reqId, path: c.req.path, error: err });
     return c.json(errorBody('INTERNAL_ERROR', 'Internal server error', reqId), 500);

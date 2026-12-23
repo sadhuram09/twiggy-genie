@@ -108,7 +108,7 @@ describe.skipIf(!datasetAvailable)('official dataset: known traps', () => {
     expect(e.violations).toEqual([
       expect.objectContaining({
         code: 'ALLERGEN_CONFLICT',
-        details: { allergen: 'egg', source: 'recorded' },
+        details: { allergen: 'egg', source: 'recorded', status: 'confirmed_conflict' },
       }),
     ]);
   });
@@ -131,6 +131,25 @@ describe.skipIf(!datasetAvailable)('official dataset: known traps', () => {
       const e = evaluateDish(profile('nonveg', r.city, ['fish']), d, r);
       expect(e.violations.map((v) => v.code)).toContain('ALLERGEN_CONFLICT');
     }
+  });
+
+  it('a fish allergy (untracked) leaves no orderable dish anywhere: all are unverifiable', () => {
+    for (const d of catalog.dishes.values()) {
+      const r = restOf(d.restaurantId);
+      const codes = evaluateDish(profile('nonveg', r.city, ['fish']), d, r).violations.map(
+        (v) => v.code,
+      );
+      expect(codes.includes('ALLERGEN_CONFLICT') || codes.includes('ALLERGEN_UNVERIFIABLE')).toBe(
+        true,
+      );
+    }
+  });
+
+  it('no dish has conflicting structured diet metadata (veg with recorded egg, Jain non-veg)', () => {
+    const dishes = [...catalog.dishes.values()];
+    expect(dishes.filter((d) => d.vegType === 'veg' && d.allergens.includes('egg'))).toEqual([]);
+    expect(dishes.filter((d) => d.jainFriendly && d.vegType !== 'veg')).toEqual([]);
+    expect(dishes.filter((d) => d.jainFriendly && d.allergens.includes('egg'))).toEqual([]);
   });
 
   it('every Chinese dish records soy, so a soy allergy blocks the whole cuisine', () => {
@@ -275,14 +294,14 @@ describe.skipIf(!datasetAvailable)(
     it('every result across all cities and diets is compatible and in-city (exhaustive sweep)', () => {
       for (const city of catalog.restaurantsByCity.keys()) {
         for (const diet of ['veg', 'jain', 'eggetarian', 'nonveg'] as const) {
-          const out = search(diet, city, ['peanut', 'fish'], {});
+          const out = search(diet, city, ['peanut', 'shellfish'], {});
           for (const r of out.results) {
             expect(r.restaurant.city).toBe(city);
             expect(r.restaurant.is_open).toBe(true);
             for (const d of r.matching_dishes) {
               expect(d.compatible).toBe(true);
               expect(d.recorded_allergens).not.toContain('peanut');
-              expect(d.name).not.toMatch(/\bfish\b/i);
+              expect(d.recorded_allergens).not.toContain('shellfish');
             }
           }
         }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { checkDiet, stricterDiet } from '../../../src/server/domain/diet.js';
+import { checkDiet, effectiveVegType, stricterDiet } from '../../../src/server/domain/diet.js';
 import type { Diet, VegType } from '../../../src/server/domain/types.js';
 
 type Cell = { vegType: VegType; jain: boolean };
@@ -45,6 +45,21 @@ describe('checkDiet: conservative handling of inconsistent or unknown data', () 
     expect(checkDiet('jain', { name: 'X', vegType: 'nonveg', jainFriendly: true }).compatible).toBe(
       false,
     );
+  });
+
+  it('treats a veg dish that records the egg allergen as an egg dish (D50)', () => {
+    const dish = {
+      name: 'X',
+      vegType: 'veg' as const,
+      jainFriendly: true,
+      allergens: ['egg' as const],
+    };
+    expect(checkDiet('veg', dish).compatible).toBe(false);
+    expect(checkDiet('jain', dish).compatible).toBe(false);
+    expect(checkDiet('eggetarian', dish).compatible).toBe(true);
+    expect(effectiveVegType(dish)).toBe('egg');
+    // Other recorded allergens never change the diet class.
+    expect(checkDiet('jain', { ...dish, allergens: ['dairy' as const] }).compatible).toBe(true);
   });
 
   it('treats an unknown veg_type as non-vegetarian', () => {

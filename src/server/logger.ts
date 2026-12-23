@@ -8,7 +8,7 @@ import type { LogLevel } from './config.js';
 const LEVEL_ORDER: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 
 const SENSITIVE_KEY =
-  /^(authorization|cookie|set-cookie|x-api-key|password|passwd|secret|token|access_token|refresh_token|api_key|apikey|confirmation_id|database_url|session)$/i;
+  /^(authorization|cookie|set-cookie|x-api-key|password|passwd|password_hash|secret|token|access_token|refresh_token|api_key|apikey|confirmation_id|database_url|session|email|allergens|address|address_snapshot)$/i;
 
 const REDACTED = '[REDACTED]';
 

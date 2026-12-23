@@ -32,7 +32,8 @@
     "db:status": "tsx --env-file-if-exists=.env scripts/db/migrate.ts --status",
     "db:seed": "tsx --env-file-if-exists=.env scripts/db/seed.ts",
     "db:seed:dry-run": "tsx scripts/db/seed.ts --dry-run",
-    "bench": "tsx scripts/bench/catalog-bench.ts"
+    "bench": "tsx scripts/bench/catalog-bench.ts",
+    "smoke:backend": "tsx scripts/smoke/backend-e2e.ts"
   },
   "packageManager": "pnpm@10.34.10+sha512.d3f54fd81d194586d220d5aeb3989e627aa3cd0ad8a26162bae2a4a6e0a4178d5e99056d8d33f63034b0633da942c7f59f843baba3716a9837a826c9aaa01e4a",
   "dependencies": {

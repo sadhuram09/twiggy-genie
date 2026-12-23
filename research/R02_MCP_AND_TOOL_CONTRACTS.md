@@ -148,10 +148,10 @@ Full schemas are in `R02_TOOL_SCHEMAS.json`. These cards summarise intent, valid
 
 | User says | Call |
 |---|---|
-| "add the dosa" | `{dish_id:"D0001"}`; mode `add`, quantity 1 |
-| "make it two" | `{dish_id:"D0001", quantity:2, mode:"set"}` |
-| "remove it" | `{dish_id:"D0001", quantity:0, mode:"set"}` |
-| "swap the paneer for something less spicy" | `{dish_id:"<new>", quantity:n, replaces_dish_id:"<old>"}`, done atomically |
+| Asks to add a dish | `{dish_id:"D0001"}`; mode `add`, quantity 1 |
+| Asks for a total quantity of two | `{dish_id:"D0001", quantity:2, mode:"set"}` |
+| Asks to remove it | `{dish_id:"D0001", quantity:0, mode:"set"}` |
+| Asks to swap a dish for a milder one | `{dish_id:"<new>", quantity:n, replaces_dish_id:"<old>"}`, done atomically |
 | Dish from another restaurant | `CART_RESTAURANT_CONFLICT`; after the user agrees, `replace_cart:true` |
 
 - **Checks, in a transaction with the cart row locked:**
@@ -203,7 +203,7 @@ Full schemas are in `R02_TOOL_SCHEMAS.json`. These cards summarise intent, valid
 
 ## 5. Worked example: the brief's headline request
 
-Profile `{diet:"veg", allergens:["peanut"], city:"Bengaluru", budget:500}`. Request: "spicy under 300, 30 minutes, no peanuts".
+Profile `{diet:"veg", allergens:["peanut"], city:"Bengaluru", budget:500}`. Request (paraphrased): something spicy, priced under ₹300, delivered within 30 minutes, without peanuts.
 
 1. `search_restaurants{spice_min:4, max_price_inr:299, max_eta_minutes:30, sort:"eta"}`.
    R01 shows 2 dishes qualify under the central ETA model (D2114, D2421). The result includes `eta_basis.address_basis:"city_centre_assumed"`.

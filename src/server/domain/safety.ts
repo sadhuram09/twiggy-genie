@@ -24,6 +24,7 @@ export type HardReasonCode =
   | 'OUT_OF_DELIVERY_AREA'
   | 'DIET_CONFLICT'
   | 'ALLERGEN_CONFLICT'
+  | 'ALLERGEN_UNVERIFIABLE'
   | 'VALIDATION_ERROR'
   | 'CART_LIMIT'
   | 'CART_EMPTY'
@@ -106,6 +107,13 @@ export function evaluateDish(
   }
   const allergen = checkAllergens(profile.allergens, dish);
   for (const c of allergen.conflicts) violations.push(allergenViolation(c));
+  for (const u of allergen.unverifiable) {
+    violations.push({
+      code: 'ALLERGEN_UNVERIFIABLE',
+      message: u.message,
+      details: { allergen: u.allergen, source: u.source, status: 'unverifiable' },
+    });
+  }
 
   return {
     dishId: dish.id,
@@ -119,7 +127,7 @@ function allergenViolation(c: AllergenConflict): Violation {
   return {
     code: 'ALLERGEN_CONFLICT',
     message: c.message,
-    details: { allergen: c.allergen, source: c.source },
+    details: { allergen: c.allergen, source: c.source, status: 'confirmed_conflict' },
   };
 }
 
