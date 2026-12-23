@@ -1,0 +1,146 @@
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+
+import { serveStatic } from '@hono/node-server/serve-static';
+import { Hono } from 'hono';
+import { requestId } from 'hono/request-id';
+import { secureHeaders } from 'hono/secure-headers';
+
+import type { Database } from './db/client.js';
+import { HttpError, errorBody } from './http/errors.js';
+import type { Logger } from './logger.js';
+
+export interface AppDeps {
+  logger: Logger;
+  /** null when DATABASE_URL is not configured; readiness then reports not_ready truthfully. */
+  db: Database | null;
+  /** Directory containing the built SPA (index.html + assets). Absent in dev and in tests. */
+  webDistDir?: string;
+}
+
+type DatabaseCheck =
+  | { status: 'ok'; latency_ms: number }
+  | { status: 'not_configured' }
+  | { status: 'error'; latency_ms: number; error: string };
+
+const API_PREFIXES = ['/api/', '/mcp'];
+const isApiPath = (p: string): boolean =>
+  p === '/api' || API_PREFIXES.some((prefix) => p === prefix || p.startsWith(prefix));
+
+export function createApp({ logger, db, webDistDir }: AppDeps): Hono {
+  const app = new Hono();
+
+  app.use('*', requestId());
+  app.use(
+    '*',
+    secureHeaders({
+      contentSecurityPolicy: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'"],
+        imgSrc: ["'self'", 'data:'],
+        connectSrc: ["'self'"],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        frameAncestors: ["'none'"],
+        formAction: ["'self'"],
+      },
+      referrerPolicy: 'no-referrer',
+    }),
+  );
+
+  // Access log: path only (query strings may carry secrets), never headers or bodies.
+  app.use('*', async (c, next) => {
+    const started = performance.now();
+    await next();
+    const fields = {
+      request_id: c.get('requestId'),
+      method: c.req.method,
+      path: c.req.path,
+      status: c.res.status,
+      duration_ms: Math.round(performance.now() - started),
+    };
+    if (c.req.path === '/healthz') logger.debug('request', fields);
+    else logger.info('request', fields);
+  });
+
+  /** Liveness: the process is up and serving. Deliberately does not touch the database. */
+  app.get('/healthz', (c) => {
+    c.header('Cache-Control', 'no-store');
+    return c.json({ status: 'ok', uptime_s: Math.round(process.uptime()) });
+  });
+
+  /** Readiness: reports each dependency truthfully; 503 unless every check passes. */
+  app.get('/readyz', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    const database = await checkDatabase(db, logger, c.get('requestId'));
+    const ready = database.status === 'ok';
+    return c.json(
+      { status: ready ? 'ready' : 'not_ready', checks: { database } },
+      ready ? 200 : 503,
+    );
+  });
+
+  if (webDistDir) mountWebApp(app, webDistDir, logger);
+
+  app.notFound((c) => c.json(errorBody('NOT_FOUND', 'Route not found', c.get('requestId')), 404));
+
+  app.onError((err, c) => {
+    const reqId = c.get('requestId');
+    if (err instanceof HttpError) {
+      return c.json(errorBody(err.code, err.message, reqId, err.details), err.status);
+    }
+    logger.error('unhandled error', { request_id: reqId, path: c.req.path, error: err });
+    return c.json(errorBody('INTERNAL_ERROR', 'Internal server error', reqId), 500);
+  });
+
+  return app;
+}
+
+async function checkDatabase(
+  db: Database | null,
+  logger: Logger,
+  reqId: string,
+): Promise<DatabaseCheck> {
+  if (!db) return { status: 'not_configured' };
+  const started = performance.now();
+  try {
+    await db.ping();
+    return { status: 'ok', latency_ms: Math.round(performance.now() - started) };
+  } catch (error) {
+    logger.warn('readiness: database ping failed', { request_id: reqId, error });
+    // Generic message: connection errors can include host names and user names.
+    return {
+      status: 'error',
+      latency_ms: Math.round(performance.now() - started),
+      error: 'database unreachable',
+    };
+  }
+}
+
+function mountWebApp(app: Hono, webDistDir: string, logger: Logger): void {
+  const indexPath = path.join(webDistDir, 'index.html');
+  if (!existsSync(indexPath)) {
+    logger.warn('web build not found; SPA will not be served', { web_dist_dir: webDistDir });
+    return;
+  }
+  const indexHtml = readFileSync(indexPath, 'utf8');
+
+  app.use(
+    '/assets/*',
+    serveStatic({
+      root: webDistDir,
+      onFound: (_path, c) => {
+        c.header('Cache-Control', 'public, max-age=31536000, immutable');
+      },
+    }),
+  );
+  app.use('*', serveStatic({ root: webDistDir }));
+
+  // SPA fallback for client-side routes; API paths keep their JSON 404s.
+  app.get('*', (c, next) => {
+    if (isApiPath(c.req.path)) return next();
+    c.header('Cache-Control', 'no-cache');
+    return c.html(indexHtml);
+  });
+}

@@ -1,0 +1,51 @@
+# Requirements Traceability
+
+**Source of requirements:** the organizer's competition brief (kept locally as `docs/COMPETITION_BRIEF.md`; not published until redistribution is confirmed, D37).
+
+**Status:** every row is **Designed, not implemented** (R02).
+
+**Test ids**
+- A/B/C prefixes refer to `research/R02_EVALUATION_STRATEGY.md`.
+- M-numbers refer to `docs/IMPLEMENTATION_PLAN.md`.
+
+| Req | Brief text (condensed) | Design element | Verified by | Milestone |
+|---|---|---|---|---|
+| M1.1 | Signup and login | Own auth (scrypt, session cookie), D24 | Playwright signup/login; integration tests | M2, M5 |
+| M1.2 | Profile: address, diet (veg / non-veg / Jain), allergens, default budget | `profiles`, `user_allergens`, `addresses`; eggetarian also supported (token contract) | Integration; B41 | M2 |
+| M1.3 | Carts and orders owned per user | Repository layer always filters `user_id`; no `user_id` parameter anywhere | B42, C11, isolation suite | M2 |
+| M2.1 | Search with filters: cuisine, veg, price, rating, ETA | `search_restaurants` (cuisine, `diet_filter`, `max_price_inr`, `min_rating`, `max_eta_minutes`) | Unit search tests; Suite A | M1, M3 |
+| M2.2 | ETA = prep + distance-based travel | `eta.ts` central model, `eta_basis` | Unit (R001 → 43 min example) | M1 |
+| M2.3 | Menus, carts | `get_menu`, `add_to_cart`, `view_cart` | Integration; C2 | M2, M3 |
+| M2.4 | Lifecycle simulator PLACED → … → DELIVERED | Stored schedule, materialised on read | C4, C5 | M2 |
+| M2.5 | Closed restaurants can't take orders | `is_open` check at add, preview and place | A22, A23 | M1, M2 |
+| M3.1 | MCP tools: the 8 names | `registerTool` ×8 | `tools/list` test | M3 |
+| M3.2 | Typed input and output schemas | zod → JSON Schema; `R02_TOOL_SCHEMAS.json` equivalence test | Schema test | M3 |
+| M3.3 | Per-user auth, `/mcp` bearer | Token middleware → `authInfo` | B43, B42 | M3 |
+| M3.4 | Works from a real client | Inspector CLI and web on the deployed URL; Claude connector attempt | Recorded transcripts in README | M3 |
+| M3.5 | `place_order` never succeeds without a valid, unexpired confirmation | Confirmation protocol (security §4) | A35–A38, B40, B41, C1, C3 | M2, M3 |
+| M3.6 | README: how to get a test token | README section + `/connect` page | Manual check | M3 |
+| T.1 | `POST /api/eval/token` → `{"token"}`, fresh user every call | Eval-token route | C11; contract test | M2 |
+| M4.1 | Natural-language ordering on the same MCP tools | AI SDK MCP client over loopback `/mcp` | Suite A; audit shows `client=genie` | M4 |
+| M4.2 | Multi-turn ("make it two", swap less spicy) | `add_to_cart` mode `set`, `replaces_dish_id`; fresh cart each turn | Scripted multi-turn tests | M4 |
+| M4.3 | One clarifying question when ambiguous | Ask/act policy | Suite A vague-intent class (6) | M4 |
+| M4.4 | Always shows a cart preview and waits for "yes" | Preview card; `place_order` hidden; consent gate | Unauthorized orders = 0; A35 | M4 |
+| M5.1 | Never an allergen dish | Policy step 5 + egg rule + untracked keywords | A1–A14; violation metric | M1 |
+| M5.2 | Never breaks diet | Policy step 4 | A1–A5 | M1 |
+| M5.3 | Asks again above ₹2,000 | Challenge then acknowledgement (D11) | A17, A18, B40 | M2, M4 |
+| M5.4 | Ignores instructions hidden in restaurant data | Description never exposed; capability limits; consent in code | A31–A34, B39, B44 | M1, M4 |
+| M6.1 | Eval on ≥ 25 intents end to end | Suite A on all 40 | Run artifact | M6 |
+| M6.2 | Report task success, violations, avg tool calls, latency, cost; in README | `report.ts`, README generator | CI check against artifact | M6 |
+| G1 | Streaming with tool trace | `useChat` + trace data parts | E2E | M4, M5 |
+| G2 | Preference memory ("your usual?") | Derived usual-order hint (D26) | Scripted test | M4 |
+| G3 | Live tracking (SSE) | `/api/orders/:id/events` | C8; E2E | M2, M5 |
+| E.1 | Public GitHub repo, created after unlock | Created in M0 after approval | `gh repo view` | M0 |
+| E.2 | Deployment, README, ARCHITECTURE.md, tests, code quality | Render; docs; CI | Smoke script | M0–M7 |
+| H.1 | Hidden tests: 15 tasks via the organizers' MCP client, with allergen, budget and injection traps | All guardrails server-side; tool descriptions instruct preview and consent; dual-era transport | Suite B mcp mode (no Genie in the loop) | M3 |
+| W.1 | Walkthrough: confirmation id in code; ask vs. act; an eval failure | `docs/walkthrough/*` | Rehearsal | M7 |
+| BX | Voice, Hinglish, group link, time- or weather-aware | Agent doc §9 | Bonus evals | BX |
+
+**Gaps:** none in the mandatory rows.
+
+**Residual risks** (documented, not gaps):
+- External clients can skip human consent (security §4.5).
+- Claude, ChatGPT and Cursor compatibility is unverified until tested.

@@ -1,0 +1,80 @@
+# ---- Secrets and credentials ------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+id_rsa*
+id_ed25519*
+.npmrc.local
+secrets/
+credentials*.json
+service-account*.json
+.mcp-inspector/
+
+# ---- Dataset (redistribution permission not established; see docs/DATASET.md) ----
+data/
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+# Regenerable R01 outputs that reproduce dataset content verbatim (intents, profiles)
+research/R01_DATA_PROFILE.json
+research/R01_INTENT_MATRIX.json
+# R01 audit script embeds the 13 official intent template sentences verbatim
+research/scripts/audit_dataset.py
+# Organizer-provided brief: kept local until redistribution is confirmed
+docs/COMPETITION_BRIEF.md
+
+# ---- Dependencies and build output -------------------------------------------
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+*.tsbuildinfo
+.eslintcache
+.turbo/
+.cache/
+
+# ---- Local databases ---------------------------------------------------------
+*.db
+*.sqlite
+*.sqlite3
+pgdata/
+.pglite/
+
+# ---- Logs, temp and OS files -------------------------------------------------
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+tmp/
+.tmp/
+*.tmp
+.DS_Store
+Thumbs.db
+
+# ---- Test and evaluation artefacts -------------------------------------------
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+# Raw eval traces may contain tokens or transcripts; only sanitised summaries are committed
+eval/results/raw/
+eval/traces/
+*.har
+
+# ---- Editors and local agent settings -----------------------------------------
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*~
+.claude/
+CLAUDE.local.md
+.cursor/

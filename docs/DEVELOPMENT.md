@@ -1,0 +1,76 @@
+# Development Guide
+
+## Toolchain
+
+| Tool | Version | Source of truth |
+|---|---|---|
+| Node.js | 24.24.0 | `.node-version`, `.nvmrc`, `package.json#engines` (`>=24.22.1 <25`) |
+| pnpm | 10.34.10 | `package.json#packageManager` (activated by corepack) |
+| PostgreSQL | 16 (optional for M0) | CI service container; local cluster or any Postgres 16 |
+
+**Using nvm**, which keeps your system default untouched:
+
+```bash
+nvm install            # reads .nvmrc
+nvm use
+corepack enable pnpm   # installs the pnpm shim for this Node version only
+pnpm install --frozen-lockfile
+```
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `pnpm dev` | API (tsx watch, loads `.env` if present) and Vite dev server, in parallel. The UI at :5173 proxies `/api`, `/mcp`, `/healthz` and `/readyz` to :3000. |
+| `pnpm dev:server` / `pnpm dev:web` | Each half separately |
+| `pnpm typecheck` | `tsc` strict, for server/scripts/tests and for the web app |
+| `pnpm lint` | ESLint with type-aware rules, zero warnings allowed |
+| `pnpm format` / `pnpm format:check` | Prettier (code and config; Markdown is excluded) |
+| `pnpm test` | Unit tests (no network, no database) |
+| `pnpm test:integration` | Integration tests. They need `TEST_DATABASE_URL`; without it they are skipped. |
+| `pnpm build` | Server to `dist/server`, web to `dist/web` |
+| `pnpm start` | Production mode: `node dist/server/main.js` with `NODE_ENV=production` |
+| `pnpm check` | Typecheck, lint, format check, unit tests and build (run before pushing) |
+| `pnpm dataset:fetch` / `pnpm dataset:verify` | See [DATASET.md](DATASET.md) |
+
+## Local PostgreSQL (optional in M0)
+
+You can use any PostgreSQL 16. Two options that need no paid services:
+
+**Docker** (if Docker is available in your shell):
+
+```bash
+docker run --rm -d --name twiggy-pg -e POSTGRES_USER=twiggy -e POSTGRES_PASSWORD=twiggy \
+  -e POSTGRES_DB=twiggy -p 5432:5432 postgres:16
+```
+
+**A throwaway cluster** from locally installed PostgreSQL 16 binaries (Debian/Ubuntu path shown):
+
+```bash
+PGBIN=/usr/lib/postgresql/16/bin
+$PGBIN/initdb -D .tmp/pg -U twiggy --auth=trust
+$PGBIN/pg_ctl -D .tmp/pg -o "-p 55432 -k /tmp -c listen_addresses=127.0.0.1" -l .tmp/pg.log start
+createdb -h 127.0.0.1 -p 55432 -U twiggy twiggy
+```
+
+Then set this in `.env`:
+
+```
+DATABASE_URL=postgres://twiggy@127.0.0.1:55432/twiggy
+```
+
+To run the integration tests against it:
+
+```bash
+TEST_DATABASE_URL=postgres://twiggy@127.0.0.1:55432/twiggy pnpm test:integration
+```
+
+`.tmp/` is git-ignored.
+
+## Conventions
+
+- **Strict TypeScript** (`exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`), ESM with `.js` import specifiers on the server.
+- **Domain logic** (from M1) lives outside `http/` routes and outside the Genie orchestration. Routes and MCP tools are thin adapters.
+- **Logging:** use the injected `Logger`, never `console`. Never log request bodies, headers, tokens or confirmation ids. The logger redacts known secret patterns as a backstop, not as a licence.
+- **Configuration:** add an environment variable to `src/server/config.ts` (validated) and `.env.example` in the same change.
+- **Honesty:** don't add placeholder endpoints that pretend to succeed. Unimplemented routes return 404.

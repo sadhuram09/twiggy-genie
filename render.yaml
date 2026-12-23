@@ -1,0 +1,21 @@
+# Render Blueprint (reference configuration; nothing is provisioned until a human applies it).
+# See docs/DEPLOYMENT.md. The paid plan below is NOT purchased by this repository.
+services:
+  - type: web
+    name: twiggy-genie
+    runtime: node
+    plan: starter
+    autoDeploy: false
+    buildCommand: corepack enable pnpm && pnpm install --frozen-lockfile && pnpm build
+    # NODE_ENV is set here, not as an env var, so the build still installs devDependencies.
+    startCommand: NODE_ENV=production node --enable-source-maps dist/server/main.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: COREPACK_ENABLE_DOWNLOAD_PROMPT
+        value: '0'
+      - key: LOG_LEVEL
+        value: info
+      - key: DATABASE_URL
+        sync: false
+      - key: PUBLIC_URL
+        sync: false

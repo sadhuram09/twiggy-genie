@@ -1,0 +1,7 @@
+dist/
+coverage/
+data/
+pnpm-lock.yaml
+research/
+docs/
+*.md

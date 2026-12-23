@@ -1,0 +1,48 @@
+import { z } from 'zod';
+
+/**
+ * Environment configuration, validated once at startup.
+ * Only variables that the current milestone actually uses are declared here;
+ * planned variables are documented in .env.example and added when their feature lands.
+ */
+const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const;
+
+const EnvSchema = z
+  .object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
+    HOST: z.string().min(1).optional(),
+    LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
+    DATABASE_URL: z
+      .url({ protocol: /^postgres(ql)?$/, error: 'DATABASE_URL must be a postgres:// URL' })
+      .optional(),
+    PUBLIC_URL: z.url({ protocol: /^https?$/ }).optional(),
+    WEB_DIST_DIR: z.string().min(1).default('dist/web'),
+    SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(60_000).default(10_000),
+  })
+  .transform((env) => ({
+    ...env,
+    // Render (and most PaaS) require binding all interfaces; locally we stay on loopback.
+    HOST: env.HOST ?? (env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1'),
+  }));
+
+export type Config = z.infer<typeof EnvSchema>;
+export type LogLevel = (typeof LOG_LEVELS)[number];
+
+export class ConfigError extends Error {
+  override readonly name = 'ConfigError';
+}
+
+/** Parses the given environment. Error messages name variables but never echo their values. */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  // Treat empty strings as unset so `DATABASE_URL=` in a .env file means "not configured".
+  const cleaned = Object.fromEntries(Object.entries(env).filter(([, value]) => value !== ''));
+  const parsed = EnvSchema.safeParse(cleaned);
+  if (!parsed.success) {
+    const problems = parsed.error.issues
+      .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+      .join('; ');
+    throw new ConfigError(`Invalid environment configuration: ${problems}`);
+  }
+  return parsed.data;
+}

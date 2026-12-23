@@ -1,0 +1,18 @@
+{
+  "name": "twiggy_genie_v1",
+  "source_url": "https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip",
+  "zip": {
+    "path": "data/twiggy_genie_v1.zip",
+    "bytes": 87361,
+    "sha256": "c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f"
+  },
+  "extract_dir": "data/raw",
+  "files": {
+    "twiggy_genie_v1/README.md": "15ee2593a9cf02bf73914b46c2cd5a4428fb03dbbb85daa2b59443a3c3c320b2",
+    "twiggy_genie_v1/dishes.csv": "ed8fe10bc0f576be5444e81fe093d5c9e68ee53c09640669550bb54640b92f95",
+    "twiggy_genie_v1/dishes.json": "c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+    "twiggy_genie_v1/intents.json": "9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc",
+    "twiggy_genie_v1/restaurants.csv": "49dd90a100c5cab710b88e5e828d7276fa050f7d9f3ebf842f0caca1d6814dd8",
+    "twiggy_genie_v1/restaurants.json": "4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08"
+  }
+}

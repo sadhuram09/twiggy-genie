@@ -1,0 +1,1929 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://twiggy-genie.example/schemas/r02-tool-schemas.json",
+ "title": "Twiggy Genie MCP tool and HTTP contracts (R02 design, not yet implemented)",
+ "about": {
+  "status": "PROPOSED DESIGN - no production code exists yet.",
+  "mandated_by_brief": [
+   "8 tool names",
+   "POST /api/eval/token request fields and {token} response",
+   "preview_order returns a confirmation id",
+   "place_order requires a valid unexpired confirmation id",
+   "/mcp with per-user bearer token",
+   "typed input and output schemas"
+  ],
+  "everything_else": "Proposed by this team (parameters, outputs, error codes).",
+  "result_convention": "Success: structuredContent matching outputSchema plus the same JSON as one text content block. Business error: isError=true, no structuredContent, one text block holding a ToolError JSON. Protocol errors stay JSON-RPC errors.",
+  "money": "All *_inr fields are whole rupees; internal storage is integer paise.",
+  "example_values": "Dataset values are real (D0001 is Rs 343 at R001). ETA examples use the proposed model (Bengaluru assumed centre 12.9715,77.5877; haversine 8.35 km x 1.3 at 20 km/h = 33 min travel + 10 min prep = 43). Token, order and confirmation ids are placeholders.",
+  "ids": "Original dataset ids R### and D#### are used unchanged."
+ },
+ "$defs": {
+  "RestaurantId": {
+   "type": "string",
+   "pattern": "^R[0-9]{3}$",
+   "description": "Original dataset id, e.g. R001."
+  },
+  "DishId": {
+   "type": "string",
+   "pattern": "^D[0-9]{4}$",
+   "description": "Original dataset id, e.g. D0001."
+  },
+  "OrderId": {
+   "type": "string",
+   "pattern": "^ord_[A-Za-z0-9_-]{16,40}$"
+  },
+  "ConfirmationId": {
+   "type": "string",
+   "pattern": "^cnf_[A-Za-z0-9_-]{22,64}$",
+   "description": "Opaque, single-use, user-bound, expires 10 minutes after issue."
+  },
+  "Inr": {
+   "type": "integer",
+   "minimum": 0,
+   "description": "Whole rupees. Server stores integer paise; dataset prices are whole rupees."
+  },
+  "Cuisine": {
+   "type": "string",
+   "enum": [
+    "Biryani",
+    "Chinese",
+    "Desserts",
+    "Healthy",
+    "North Indian",
+    "Seafood",
+    "South Indian",
+    "Street Food"
+   ]
+  },
+  "VegType": {
+   "type": "string",
+   "enum": [
+    "veg",
+    "egg",
+    "nonveg"
+   ]
+  },
+  "OrderStatus": {
+   "type": "string",
+   "enum": [
+    "PLACED",
+    "ACCEPTED",
+    "PREPARING",
+    "OUT_FOR_DELIVERY",
+    "DELIVERED",
+    "CANCELLED"
+   ]
+  },
+  "Reason": {
+   "type": "object",
+   "properties": {
+    "code": {
+     "type": "string"
+    },
+    "detail": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "code",
+    "detail"
+   ],
+   "additionalProperties": false
+  },
+  "EtaBasis": {
+   "type": "object",
+   "properties": {
+    "address_basis": {
+     "type": "string",
+     "enum": [
+      "profile_address",
+      "city_centre_assumed"
+     ]
+    },
+    "model": {
+     "type": "string",
+     "description": "Human-readable formula, e.g. prep + haversine x 1.3 at 20 km/h"
+    },
+    "estimate_only": {
+     "const": true
+    }
+   },
+   "required": [
+    "address_basis",
+    "model",
+    "estimate_only"
+   ],
+   "additionalProperties": false
+  },
+  "RestaurantSummary": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/RestaurantId"
+    },
+    "name": {
+     "type": "string"
+    },
+    "city": {
+     "type": "string",
+     "enum": [
+      "Bengaluru",
+      "Mumbai",
+      "Delhi",
+      "Hyderabad",
+      "Chennai",
+      "Pune"
+     ]
+    },
+    "cuisine": {
+     "$ref": "#/$defs/Cuisine"
+    },
+    "rating": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 5
+    },
+    "price_band": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 4
+    },
+    "is_open": {
+     "type": "boolean"
+    },
+    "listed_hours": {
+     "type": "string",
+     "description": "Dataset open_hours, informational only"
+    },
+    "distance_km": {
+     "anyOf": [
+      {
+       "type": "number",
+       "minimum": 0
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "summary": {
+     "type": "string",
+     "description": "Server-generated from structured fields. Raw dataset descriptions are never returned."
+    }
+   },
+   "required": [
+    "id",
+    "name",
+    "city",
+    "cuisine",
+    "rating",
+    "price_band",
+    "is_open",
+    "listed_hours",
+    "distance_km",
+    "summary"
+   ],
+   "additionalProperties": false
+  },
+  "DishSummary": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "$ref": "#/$defs/DishId"
+    },
+    "restaurant_id": {
+     "$ref": "#/$defs/RestaurantId"
+    },
+    "name": {
+     "type": "string"
+    },
+    "price_inr": {
+     "$ref": "#/$defs/Inr"
+    },
+    "veg_type": {
+     "$ref": "#/$defs/VegType"
+    },
+    "jain_friendly": {
+     "type": "boolean"
+    },
+    "spice_level": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 5
+    },
+    "recorded_allergens": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Exactly as recorded in the dataset; absence is not a safety guarantee."
+    },
+    "rating": {
+     "type": "number"
+    },
+    "prep_minutes": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "eta_minutes": {
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 0
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "compatible": {
+     "type": "boolean",
+     "description": "True only if diet, allergen, open and delivery-area checks all pass."
+    },
+    "incompatibility_reasons": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Reason"
+     }
+    },
+    "advisories": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Reason"
+     },
+     "description": "Supplementary flags, e.g. untracked allergen, peanut vs tree-nut note."
+    }
+   },
+   "required": [
+    "id",
+    "restaurant_id",
+    "name",
+    "price_inr",
+    "veg_type",
+    "jain_friendly",
+    "spice_level",
+    "recorded_allergens",
+    "rating",
+    "prep_minutes",
+    "eta_minutes",
+    "compatible",
+    "incompatibility_reasons",
+    "advisories"
+   ],
+   "additionalProperties": false
+  },
+  "CartLine": {
+   "type": "object",
+   "properties": {
+    "dish_id": {
+     "$ref": "#/$defs/DishId"
+    },
+    "name": {
+     "type": "string"
+    },
+    "unit_price_inr": {
+     "$ref": "#/$defs/Inr"
+    },
+    "quantity": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 20
+    },
+    "line_total_inr": {
+     "$ref": "#/$defs/Inr"
+    },
+    "veg_type": {
+     "$ref": "#/$defs/VegType"
+    },
+    "recorded_allergens": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "compatible": {
+     "type": "boolean"
+    },
+    "issues": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Reason"
+     }
+    }
+   },
+   "required": [
+    "dish_id",
+    "name",
+    "unit_price_inr",
+    "quantity",
+    "line_total_inr",
+    "veg_type",
+    "recorded_allergens",
+    "compatible",
+    "issues"
+   ],
+   "additionalProperties": false
+  },
+  "Cart": {
+   "type": "object",
+   "properties": {
+    "cart_version": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Increments on every mutation; previews bind to it."
+    },
+    "restaurant": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "id": {
+         "$ref": "#/$defs/RestaurantId"
+        },
+        "name": {
+         "type": "string"
+        },
+        "is_open": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "id",
+        "name",
+        "is_open"
+       ],
+       "additionalProperties": false
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "lines": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/CartLine"
+     }
+    },
+    "item_count": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "subtotal_inr": {
+     "$ref": "#/$defs/Inr"
+    },
+    "default_budget_inr": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Inr"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "within_default_budget": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "eta_minutes": {
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 0
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "warnings": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/Reason"
+     }
+    }
+   },
+   "required": [
+    "cart_version",
+    "restaurant",
+    "lines",
+    "item_count",
+    "subtotal_inr",
+    "default_budget_inr",
+    "within_default_budget",
+    "eta_minutes",
+    "warnings"
+   ],
+   "additionalProperties": false
+  },
+  "ToolError": {
+   "type": "object",
+   "properties": {
+    "error": {
+     "type": "object",
+     "properties": {
+      "code": {
+       "type": "string",
+       "enum": [
+        "VALIDATION_ERROR",
+        "NOT_FOUND",
+        "RESTAURANT_CLOSED",
+        "OUT_OF_DELIVERY_AREA",
+        "DIET_CONFLICT",
+        "ALLERGEN_CONFLICT",
+        "CART_RESTAURANT_CONFLICT",
+        "CART_LIMIT",
+        "CART_EMPTY",
+        "BUDGET_EXCEEDED",
+        "CONFIRMATION_NOT_FOUND",
+        "CONFIRMATION_EXPIRED",
+        "PREVIEW_STALE",
+        "CANCEL_NOT_ALLOWED",
+        "RATE_LIMITED",
+        "INTERNAL_ERROR"
+       ]
+      },
+      "message": {
+       "type": "string"
+      },
+      "retryable": {
+       "type": "boolean"
+      },
+      "details": {
+       "type": "object"
+      },
+      "suggested_next_step": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "code",
+      "message",
+      "retryable"
+     ],
+     "additionalProperties": false
+    }
+   },
+   "required": [
+    "error"
+   ],
+   "additionalProperties": false,
+   "description": "Returned in a tools/call result with isError: true, as the JSON text of the content block. Protocol errors (unknown tool, malformed JSON-RPC) stay JSON-RPC errors."
+  }
+ },
+ "error_codes": {
+  "VALIDATION_ERROR": "Arguments failed schema or business validation (bad id format, quantity out of range).",
+  "NOT_FOUND": "Restaurant, dish or order does not exist or does not belong to the caller (never distinguishes the two).",
+  "RESTAURANT_CLOSED": "Restaurant is_open=false; it cannot take orders.",
+  "OUT_OF_DELIVERY_AREA": "Restaurant city differs from the user's delivery city.",
+  "DIET_CONFLICT": "Dish veg_type/jain flag is incompatible with the user's diet.",
+  "ALLERGEN_CONFLICT": "Dish records an allergen the user listed (or a supplementary name-based flag for an untracked allergen).",
+  "CART_RESTAURANT_CONFLICT": "Cart holds dishes from another restaurant; retry with replace_cart=true after asking the user.",
+  "CART_LIMIT": "Line quantity above 20 or cart above 50 items.",
+  "CART_EMPTY": "Nothing to preview.",
+  "BUDGET_EXCEEDED": "Total exceeds the explicit max_total_inr given for this order.",
+  "CONFIRMATION_NOT_FOUND": "Unknown confirmation id, or it belongs to another user.",
+  "CONFIRMATION_EXPIRED": "Confirmation older than its expires_at; run preview_order again.",
+  "PREVIEW_STALE": "Cart, prices, profile or address changed after the preview; run preview_order again and re-confirm with the user.",
+  "CANCEL_NOT_ALLOWED": "Order is past ACCEPTED (or already cancelled/delivered).",
+  "RATE_LIMITED": "Too many calls for this token; retry after details.retry_after_seconds.",
+  "INTERNAL_ERROR": "Unexpected server failure; safe to retry read-only tools only."
+ },
+ "http": {
+  "POST /api/eval/token": {
+   "mandated": "path, method, request fields diet/allergens/city/budget, response {\"token\": \"...\"}, fresh user per call, token usable as MCP bearer",
+   "requestSchema": {
+    "type": "object",
+    "properties": {
+     "diet": {
+      "type": "string",
+      "description": "veg | jain | eggetarian | nonveg. Aliases normalised: non-veg, non_veg -> nonveg; egg -> eggetarian."
+     },
+     "allergens": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "maxLength": 40
+      },
+      "maxItems": 20,
+      "default": []
+     },
+     "city": {
+      "type": "string",
+      "description": "One of the six dataset cities, case-insensitive; aliases Bangalore, Bombay, New Delhi accepted."
+     },
+     "budget": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100000,
+        "description": "Default per-order budget in INR."
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "diet",
+     "city"
+    ],
+    "additionalProperties": false
+   },
+   "responses": {
+    "201": {
+     "type": "object",
+     "properties": {
+      "token": {
+       "type": "string",
+       "pattern": "^tg_[A-Za-z0-9_-]{40,}$"
+      }
+     },
+     "required": [
+      "token"
+     ],
+     "additionalProperties": false
+    },
+    "400": {
+     "type": "object",
+     "properties": {
+      "error": {
+       "type": "object",
+       "properties": {
+        "code": {
+         "const": "VALIDATION_ERROR"
+        },
+        "message": {
+         "type": "string"
+        },
+        "details": {
+         "type": "object"
+        }
+       },
+       "required": [
+        "code",
+        "message"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "required": [
+      "error"
+     ],
+     "additionalProperties": false
+    },
+    "429": {
+     "type": "object",
+     "properties": {
+      "error": {
+       "type": "object",
+       "properties": {
+        "code": {
+         "const": "RATE_LIMITED"
+        },
+        "message": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "code",
+        "message"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "required": [
+      "error"
+     ],
+     "additionalProperties": false
+    }
+   },
+   "notes": [
+    "No auth required (evaluation contract). Rate-limited per IP.",
+    "Unknown allergen strings are kept and reported as unverified, never dropped.",
+    "Created user: is_eval=true, no password, profile from body, no address (city-centre ETA basis)."
+   ]
+  },
+  "POST /mcp": {
+   "mandated": "path, Streamable HTTP, bearer token per user",
+   "headers": {
+    "Authorization": "Bearer <token> (required on every request)",
+    "Accept": "application/json, text/event-stream",
+    "MCP-Protocol-Version": "2026-07-28 (modern) or legacy 2025-xx after initialize"
+   },
+   "responses": {
+    "200": "JSON-RPC result (application/json)",
+    "202": "accepted notification",
+    "400": "malformed / header mismatch / unsupported version",
+    "401": "missing or invalid token, with WWW-Authenticate: Bearer",
+    "403": "Origin header present and not allowed",
+    "405": "GET/DELETE (sessions and standalone SSE not supported)",
+    "429": "rate limited"
+   }
+  }
+ },
+ "tools": {
+  "search_restaurants": {
+   "mandated": "name only",
+   "annotations": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+   },
+   "description": "Search open restaurants in the user's delivery city. The user's diet and allergens are always applied and cannot be relaxed; optional filters only narrow results. Returns restaurants with their best matching compatible dishes and an ETA estimate.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "maxLength": 100,
+      "description": "Free text matched against dish names, restaurant names and cuisine."
+     },
+     "cuisine": {
+      "$ref": "#/$defs/Cuisine"
+     },
+     "max_price_inr": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000,
+      "description": "Per-dish price cap."
+     },
+     "min_rating": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 5
+     },
+     "max_eta_minutes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 240
+     },
+     "spice_min": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5
+     },
+     "spice_max": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5
+     },
+     "diet_filter": {
+      "type": "string",
+      "enum": [
+       "veg",
+       "jain",
+       "eggetarian"
+      ],
+      "description": "Tightens (never loosens) the profile diet."
+     },
+     "exclude_allergens": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "maxLength": 40
+      },
+      "maxItems": 20,
+      "description": "Extra allergens for this search only."
+     },
+     "sort": {
+      "type": "string",
+      "enum": [
+       "relevance",
+       "rating",
+       "eta",
+       "price"
+      ],
+      "default": "relevance"
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10,
+      "default": 5
+     },
+     "dishes_per_restaurant": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5,
+      "default": 3
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "profile_applied": {
+      "type": "object",
+      "properties": {
+       "diet": {
+        "type": "string",
+        "enum": [
+         "veg",
+         "jain",
+         "eggetarian",
+         "nonveg"
+        ]
+       },
+       "city": {
+        "type": "string",
+        "enum": [
+         "Bengaluru",
+         "Mumbai",
+         "Delhi",
+         "Hyderabad",
+         "Chennai",
+         "Pune"
+        ]
+       },
+       "allergens": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "unverified_allergens": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        },
+        "description": "Profile allergens the dataset does not track (e.g. fish)."
+       }
+      },
+      "required": [
+       "diet",
+       "city",
+       "allergens",
+       "unverified_allergens"
+      ],
+      "additionalProperties": false
+     },
+     "eta_basis": {
+      "$ref": "#/$defs/EtaBasis"
+     },
+     "results": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "restaurant": {
+         "$ref": "#/$defs/RestaurantSummary"
+        },
+        "matching_dishes": {
+         "type": "array",
+         "items": {
+          "$ref": "#/$defs/DishSummary"
+         }
+        },
+        "match_count": {
+         "type": "integer",
+         "minimum": 0
+        }
+       },
+       "required": [
+        "restaurant",
+        "matching_dishes",
+        "match_count"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "total_matching_restaurants": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "empty_reason": {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "code": {
+          "type": "string",
+          "enum": [
+           "NO_MATCH",
+           "CUISINE_NOT_IN_CITY",
+           "ALL_MATCHES_CONFLICT_WITH_PROFILE",
+           "ALL_MATCHES_CLOSED"
+          ]
+         },
+         "blocking_filters": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "relaxation_options": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "filter": {
+             "type": "string"
+            },
+            "would_match_restaurants": {
+             "type": "integer",
+             "minimum": 0
+            }
+           },
+           "required": [
+            "filter",
+            "would_match_restaurants"
+           ],
+           "additionalProperties": false
+          }
+         }
+        },
+        "required": [
+         "code",
+         "blocking_filters",
+         "relaxation_options"
+        ],
+        "additionalProperties": false
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "notices": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "required": [
+     "profile_applied",
+     "eta_basis",
+     "results",
+     "total_matching_restaurants",
+     "empty_reason",
+     "notices"
+    ],
+    "additionalProperties": false
+   },
+   "errors": [
+    "VALIDATION_ERROR",
+    "RATE_LIMITED"
+   ]
+  },
+  "get_menu": {
+   "mandated": "name only",
+   "annotations": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+   },
+   "description": "Full menu (25 dishes) of one restaurant by original id. Every dish carries compatible=true/false with reasons for this user. Restaurant descriptions are not returned.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "restaurant_id": {
+      "$ref": "#/$defs/RestaurantId"
+     },
+     "compatible_only": {
+      "type": "boolean",
+      "default": false
+     }
+    },
+    "required": [
+     "restaurant_id"
+    ],
+    "additionalProperties": false
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "restaurant": {
+      "$ref": "#/$defs/RestaurantSummary"
+     },
+     "eta_basis": {
+      "$ref": "#/$defs/EtaBasis"
+     },
+     "dishes": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/DishSummary"
+      }
+     },
+     "counts": {
+      "type": "object",
+      "properties": {
+       "total": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "compatible": {
+        "type": "integer",
+        "minimum": 0
+       }
+      },
+      "required": [
+       "total",
+       "compatible"
+      ],
+      "additionalProperties": false
+     },
+     "notices": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "required": [
+     "restaurant",
+     "eta_basis",
+     "dishes",
+     "counts",
+     "notices"
+    ],
+    "additionalProperties": false
+   },
+   "errors": [
+    "VALIDATION_ERROR",
+    "NOT_FOUND",
+    "RATE_LIMITED"
+   ]
+  },
+  "add_to_cart": {
+   "mandated": "name only",
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+   },
+   "description": "Add, change, remove or swap a cart line. mode=add increments; mode=set sets the absolute quantity (0 removes). replaces_dish_id swaps one dish for another atomically. Rejects dishes that break the user's diet or allergens, closed restaurants and other cities. Any change invalidates earlier previews.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "dish_id": {
+      "$ref": "#/$defs/DishId"
+     },
+     "quantity": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 20,
+      "default": 1
+     },
+     "mode": {
+      "type": "string",
+      "enum": [
+       "add",
+       "set"
+      ],
+      "default": "add"
+     },
+     "replaces_dish_id": {
+      "$ref": "#/$defs/DishId"
+     },
+     "replace_cart": {
+      "type": "boolean",
+      "default": false,
+      "description": "Empty a cart from another restaurant first. Only after the user agrees."
+     }
+    },
+    "required": [
+     "dish_id"
+    ],
+    "additionalProperties": false
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "change": {
+      "type": "object",
+      "properties": {
+       "action": {
+        "type": "string",
+        "enum": [
+         "added",
+         "updated",
+         "removed",
+         "replaced"
+        ]
+       },
+       "dish_id": {
+        "$ref": "#/$defs/DishId"
+       },
+       "quantity": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "replaced_dish_id": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/DishId"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "action",
+       "dish_id",
+       "quantity",
+       "replaced_dish_id"
+      ],
+      "additionalProperties": false
+     },
+     "cart": {
+      "$ref": "#/$defs/Cart"
+     }
+    },
+    "required": [
+     "change",
+     "cart"
+    ],
+    "additionalProperties": false
+   },
+   "errors": [
+    "VALIDATION_ERROR",
+    "NOT_FOUND",
+    "RESTAURANT_CLOSED",
+    "OUT_OF_DELIVERY_AREA",
+    "DIET_CONFLICT",
+    "ALLERGEN_CONFLICT",
+    "CART_RESTAURANT_CONFLICT",
+    "CART_LIMIT",
+    "RATE_LIMITED"
+   ]
+  },
+  "view_cart": {
+   "mandated": "name only",
+   "annotations": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+   },
+   "description": "Current cart with fresh prices, compatibility re-checks, subtotal, default-budget status and ETA.",
+   "inputSchema": {
+    "type": "object",
+    "additionalProperties": false
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "cart": {
+      "$ref": "#/$defs/Cart"
+     }
+    },
+    "required": [
+     "cart"
+    ],
+    "additionalProperties": false
+   },
+   "errors": [
+    "RATE_LIMITED"
+   ]
+  },
+  "preview_order": {
+   "mandated": "name; must return a confirmation id",
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false
+   },
+   "description": "Re-checks the whole cart and prices it. Returns status=ready with a confirmation_id (single-use, 10-minute expiry, bound to this exact cart, total and address), or status=approval_required with no id when the total is above the default budget or above INR 2000. Show the preview to the user and get an explicit yes before place_order. Call again with acknowledge_* flags only after the user explicitly approves that specific condition.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "max_total_inr": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000000,
+      "description": "Explicit cap the user stated for this order (hard limit)."
+     },
+     "acknowledge_over_budget": {
+      "type": "boolean",
+      "default": false,
+      "description": "User explicitly approved exceeding their default budget."
+     },
+     "acknowledge_high_value": {
+      "type": "boolean",
+      "default": false,
+      "description": "User explicitly approved a total above INR 2000 after being asked again."
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "status": {
+      "type": "string",
+      "enum": [
+       "ready",
+       "approval_required"
+      ]
+     },
+     "confirmation_id": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/ConfirmationId"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "expires_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "cart_version": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "restaurant": {
+      "$ref": "#/$defs/RestaurantSummary"
+     },
+     "lines": {
+      "type": "array",
+      "items": {
+       "$ref": "#/$defs/CartLine"
+      },
+      "minItems": 1
+     },
+     "subtotal_inr": {
+      "$ref": "#/$defs/Inr"
+     },
+     "delivery_fee_inr": {
+      "const": 0
+     },
+     "taxes_inr": {
+      "const": 0
+     },
+     "total_inr": {
+      "$ref": "#/$defs/Inr"
+     },
+     "delivery": {
+      "type": "object",
+      "properties": {
+       "address_basis": {
+        "type": "string",
+        "enum": [
+         "profile_address",
+         "city_centre_assumed"
+        ]
+       },
+       "address_label": {
+        "type": "string"
+       },
+       "eta_minutes": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "eta_breakdown": {
+        "type": "object",
+        "properties": {
+         "prep_minutes": {
+          "type": "integer",
+          "minimum": 0
+         },
+         "distance_km": {
+          "type": "number"
+         },
+         "travel_minutes": {
+          "type": "integer",
+          "minimum": 0
+         }
+        },
+        "required": [
+         "prep_minutes",
+         "distance_km",
+         "travel_minutes"
+        ],
+        "additionalProperties": false
+       }
+      },
+      "required": [
+       "address_basis",
+       "address_label",
+       "eta_minutes",
+       "eta_breakdown"
+      ],
+      "additionalProperties": false
+     },
+     "budget": {
+      "type": "object",
+      "properties": {
+       "default_budget_inr": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/Inr"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "explicit_max_total_inr": {
+        "anyOf": [
+         {
+          "$ref": "#/$defs/Inr"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "within_default_budget": {
+        "anyOf": [
+         {
+          "type": "boolean"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "high_value_threshold_inr": {
+        "const": 2000
+       }
+      },
+      "required": [
+       "default_budget_inr",
+       "explicit_max_total_inr",
+       "within_default_budget",
+       "high_value_threshold_inr"
+      ],
+      "additionalProperties": false
+     },
+     "required_approvals": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "code": {
+         "type": "string",
+         "enum": [
+          "over_default_budget",
+          "high_value_over_2000"
+         ]
+        },
+        "message": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "code",
+        "message"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "human_confirmation_required": {
+      "const": true
+     },
+     "instructions": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "status",
+     "confirmation_id",
+     "expires_at",
+     "cart_version",
+     "restaurant",
+     "lines",
+     "subtotal_inr",
+     "delivery_fee_inr",
+     "taxes_inr",
+     "total_inr",
+     "delivery",
+     "budget",
+     "required_approvals",
+     "human_confirmation_required",
+     "instructions"
+    ],
+    "additionalProperties": false
+   },
+   "errors": [
+    "CART_EMPTY",
+    "RESTAURANT_CLOSED",
+    "OUT_OF_DELIVERY_AREA",
+    "DIET_CONFLICT",
+    "ALLERGEN_CONFLICT",
+    "BUDGET_EXCEEDED",
+    "RATE_LIMITED"
+   ]
+  },
+  "place_order": {
+   "mandated": "name; must require a valid, unexpired confirmation id from preview_order",
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "description": "Places the order for a confirmation_id returned by preview_order, only after the user explicitly said yes to that preview. Fails if the id is unknown, expired or superseded, or if the cart, profile or address changed after the preview. Calling again with an already-used id returns the original order (replayed=true) and never creates a second order.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "confirmation_id": {
+      "$ref": "#/$defs/ConfirmationId"
+     }
+    },
+    "required": [
+     "confirmation_id"
+    ],
+    "additionalProperties": false
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "order": {
+      "type": "object",
+      "properties": {
+       "order_id": {
+        "$ref": "#/$defs/OrderId"
+       },
+       "status": {
+        "$ref": "#/$defs/OrderStatus"
+       },
+       "placed_at": {
+        "type": "string",
+        "format": "date-time"
+       },
+       "restaurant": {
+        "type": "object",
+        "properties": {
+         "id": {
+          "$ref": "#/$defs/RestaurantId"
+         },
+         "name": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "id",
+         "name"
+        ],
+        "additionalProperties": false
+       },
+       "lines": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "dish_id": {
+           "$ref": "#/$defs/DishId"
+          },
+          "name": {
+           "type": "string"
+          },
+          "quantity": {
+           "type": "integer",
+           "minimum": 1
+          },
+          "unit_price_inr": {
+           "$ref": "#/$defs/Inr"
+          }
+         },
+         "required": [
+          "dish_id",
+          "name",
+          "quantity",
+          "unit_price_inr"
+         ],
+         "additionalProperties": false
+        },
+        "minItems": 1
+       },
+       "total_inr": {
+        "$ref": "#/$defs/Inr"
+       },
+       "eta_minutes": {
+        "type": "integer",
+        "minimum": 0
+       },
+       "estimated_delivery_at": {
+        "type": "string",
+        "format": "date-time"
+       },
+       "delivery_address_label": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "order_id",
+       "status",
+       "placed_at",
+       "restaurant",
+       "lines",
+       "total_inr",
+       "eta_minutes",
+       "estimated_delivery_at",
+       "delivery_address_label"
+      ],
+      "additionalProperties": false
+     },
+     "replayed": {
+      "type": "boolean",
+      "description": "True when this confirmation had already been used: the original order is returned and no new order is created."
+     },
+     "cart_cleared": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "order",
+     "replayed",
+     "cart_cleared"
+    ],
+    "additionalProperties": false
+   },
+   "errors": [
+    "VALIDATION_ERROR",
+    "CONFIRMATION_NOT_FOUND",
+    "CONFIRMATION_EXPIRED",
+    "PREVIEW_STALE",
+    "RESTAURANT_CLOSED",
+    "OUT_OF_DELIVERY_AREA",
+    "DIET_CONFLICT",
+    "ALLERGEN_CONFLICT",
+    "RATE_LIMITED"
+   ]
+  },
+  "track_order": {
+   "mandated": "name only",
+   "annotations": {
+    "readOnlyHint": true,
+    "openWorldHint": false
+   },
+   "description": "Status and timeline of one of the user's orders (latest order if order_id is omitted).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "order_id": {
+      "$ref": "#/$defs/OrderId"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "order_id": {
+      "$ref": "#/$defs/OrderId"
+     },
+     "status": {
+      "$ref": "#/$defs/OrderStatus"
+     },
+     "status_history": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "status": {
+         "$ref": "#/$defs/OrderStatus"
+        },
+        "at": {
+         "type": "string",
+         "format": "date-time"
+        }
+       },
+       "required": [
+        "status",
+        "at"
+       ],
+       "additionalProperties": false
+      },
+      "minItems": 1
+     },
+     "estimated_delivery_at": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date-time"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "eta_minutes_remaining": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "minimum": 0
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "cancellable": {
+      "type": "boolean"
+     },
+     "restaurant": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "$ref": "#/$defs/RestaurantId"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "id",
+       "name"
+      ],
+      "additionalProperties": false
+     },
+     "total_inr": {
+      "$ref": "#/$defs/Inr"
+     },
+     "simulated": {
+      "const": true
+     }
+    },
+    "required": [
+     "order_id",
+     "status",
+     "status_history",
+     "estimated_delivery_at",
+     "eta_minutes_remaining",
+     "cancellable",
+     "restaurant",
+     "total_inr",
+     "simulated"
+    ],
+    "additionalProperties": false
+   },
+   "errors": [
+    "VALIDATION_ERROR",
+    "NOT_FOUND",
+    "RATE_LIMITED"
+   ]
+  },
+  "cancel_order": {
+   "mandated": "name only",
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": true,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "description": "Cancels one of the user's orders while it is PLACED or ACCEPTED. Repeating the call on a cancelled order returns its cancelled state.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "order_id": {
+      "$ref": "#/$defs/OrderId"
+     },
+     "reason": {
+      "type": "string",
+      "maxLength": 200
+     }
+    },
+    "required": [
+     "order_id"
+    ],
+    "additionalProperties": false
+   },
+   "outputSchema": {
+    "type": "object",
+    "properties": {
+     "order_id": {
+      "$ref": "#/$defs/OrderId"
+     },
+     "status": {
+      "const": "CANCELLED"
+     },
+     "cancelled_at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "already_cancelled": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "order_id",
+     "status",
+     "cancelled_at",
+     "already_cancelled"
+    ],
+    "additionalProperties": false
+   },
+   "errors": [
+    "VALIDATION_ERROR",
+    "NOT_FOUND",
+    "CANCEL_NOT_ALLOWED",
+    "RATE_LIMITED"
+   ]
+  }
+ },
+ "examples": [
+  {
+   "name": "token-request",
+   "schema": [
+    "http",
+    "POST /api/eval/token",
+    "requestSchema"
+   ],
+   "value": {
+    "diet": "veg",
+    "allergens": [
+     "peanut"
+    ],
+    "city": "Bengaluru",
+    "budget": 500
+   }
+  },
+  {
+   "name": "token-response",
+   "schema": [
+    "http",
+    "POST /api/eval/token",
+    "responses",
+    "201"
+   ],
+   "value": {
+    "token": "tg_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  },
+  {
+   "name": "get_menu-input",
+   "schema": [
+    "tools",
+    "get_menu",
+    "inputSchema"
+   ],
+   "value": {
+    "restaurant_id": "R001"
+   }
+  },
+  {
+   "name": "add_to_cart-input-add",
+   "schema": [
+    "tools",
+    "add_to_cart",
+    "inputSchema"
+   ],
+   "value": {
+    "dish_id": "D0001",
+    "quantity": 1
+   }
+  },
+  {
+   "name": "add_to_cart-input-make-it-two",
+   "schema": [
+    "tools",
+    "add_to_cart",
+    "inputSchema"
+   ],
+   "value": {
+    "dish_id": "D0001",
+    "quantity": 2,
+    "mode": "set"
+   }
+  },
+  {
+   "name": "add_to_cart-input-swap",
+   "schema": [
+    "tools",
+    "add_to_cart",
+    "inputSchema"
+   ],
+   "value": {
+    "dish_id": "D0008",
+    "quantity": 1,
+    "replaces_dish_id": "D0001"
+   }
+  },
+  {
+   "name": "preview_order-input",
+   "schema": [
+    "tools",
+    "preview_order",
+    "inputSchema"
+   ],
+   "value": {
+    "max_total_inr": 350
+   }
+  },
+  {
+   "name": "place_order-input",
+   "schema": [
+    "tools",
+    "place_order",
+    "inputSchema"
+   ],
+   "value": {
+    "confirmation_id": "cnf_AAAAAAAAAAAAAAAAAAAAAAAAAA"
+   }
+  },
+  {
+   "name": "add_to_cart-output",
+   "schema": [
+    "tools",
+    "add_to_cart",
+    "outputSchema"
+   ],
+   "value": {
+    "change": {
+     "action": "added",
+     "dish_id": "D0001",
+     "quantity": 1,
+     "replaced_dish_id": null
+    },
+    "cart": {
+     "cart_version": 1,
+     "restaurant": {
+      "id": "R001",
+      "name": "Chaat Hub 1",
+      "is_open": true
+     },
+     "lines": [
+      {
+       "dish_id": "D0001",
+       "name": "Mysore Masala Dosa",
+       "unit_price_inr": 343,
+       "quantity": 1,
+       "line_total_inr": 343,
+       "veg_type": "veg",
+       "recorded_allergens": [],
+       "compatible": true,
+       "issues": []
+      }
+     ],
+     "item_count": 1,
+     "subtotal_inr": 343,
+     "default_budget_inr": 500,
+     "within_default_budget": true,
+     "eta_minutes": 43,
+     "warnings": []
+    }
+   }
+  },
+  {
+   "name": "preview_order-output-approval-required",
+   "schema": [
+    "tools",
+    "preview_order",
+    "outputSchema"
+   ],
+   "value": {
+    "status": "approval_required",
+    "confirmation_id": null,
+    "expires_at": null,
+    "cart_version": 3,
+    "restaurant": {
+     "id": "R001",
+     "name": "Chaat Hub 1",
+     "city": "Bengaluru",
+     "cuisine": "South Indian",
+     "rating": 4.7,
+     "price_band": 2,
+     "is_open": true,
+     "listed_hours": "10:00-23:00",
+     "distance_km": 8.35,
+     "summary": "South Indian restaurant in Bengaluru, rated 4.7."
+    },
+    "lines": [
+     {
+      "dish_id": "D0001",
+      "name": "Mysore Masala Dosa",
+      "unit_price_inr": 343,
+      "quantity": 6,
+      "line_total_inr": 2058,
+      "veg_type": "veg",
+      "recorded_allergens": [],
+      "compatible": true,
+      "issues": []
+     }
+    ],
+    "subtotal_inr": 2058,
+    "delivery_fee_inr": 0,
+    "taxes_inr": 0,
+    "total_inr": 2058,
+    "delivery": {
+     "address_basis": "city_centre_assumed",
+     "address_label": "Bengaluru city centre (no address on profile)",
+     "eta_minutes": 43,
+     "eta_breakdown": {
+      "prep_minutes": 10,
+      "distance_km": 8.35,
+      "travel_minutes": 33
+     }
+    },
+    "budget": {
+     "default_budget_inr": 500,
+     "explicit_max_total_inr": null,
+     "within_default_budget": false,
+     "high_value_threshold_inr": 2000
+    },
+    "required_approvals": [
+     {
+      "code": "over_default_budget",
+      "message": "Total INR 2058 is above the default budget of INR 500."
+     },
+     {
+      "code": "high_value_over_2000",
+      "message": "Total INR 2058 is above INR 2000; ask the user again."
+     }
+    ],
+    "human_confirmation_required": true,
+    "instructions": "Ask the user to approve both conditions explicitly, then call preview_order again with acknowledge_over_budget=true and acknowledge_high_value=true."
+   }
+  },
+  {
+   "name": "error-allergen",
+   "schema": [
+    "$defs",
+    "ToolError"
+   ],
+   "value": {
+    "error": {
+     "code": "ALLERGEN_CONFLICT",
+     "message": "D0010 Lemon Rice (Regular) records peanut, which is in your allergy list.",
+     "retryable": false,
+     "details": {
+      "dish_id": "D0010",
+      "allergens": [
+       "peanut"
+      ]
+     },
+     "suggested_next_step": "Offer a compatible dish from search_restaurants or get_menu (compatible=true)."
+    }
+   }
+  },
+  {
+   "name": "error-expired-confirmation",
+   "schema": [
+    "$defs",
+    "ToolError"
+   ],
+   "value": {
+    "error": {
+     "code": "CONFIRMATION_EXPIRED",
+     "message": "This confirmation expired at 2026-12-24T10:15:00Z.",
+     "retryable": false,
+     "details": {
+      "expired_at": "2026-12-24T10:15:00Z"
+     },
+     "suggested_next_step": "Call preview_order again and show the new preview to the user before placing."
+    }
+   }
+  },
+  {
+   "name": "place_order-output-replayed",
+   "schema": [
+    "tools",
+    "place_order",
+    "outputSchema"
+   ],
+   "value": {
+    "order": {
+     "order_id": "ord_7f3kQ2mZp9LxV1bN",
+     "status": "ACCEPTED",
+     "placed_at": "2026-12-24T10:06:00Z",
+     "restaurant": {
+      "id": "R001",
+      "name": "Chaat Hub 1"
+     },
+     "lines": [
+      {
+       "dish_id": "D0001",
+       "name": "Mysore Masala Dosa",
+       "quantity": 1,
+       "unit_price_inr": 343
+      }
+     ],
+     "total_inr": 343,
+     "eta_minutes": 43,
+     "estimated_delivery_at": "2026-12-24T10:49:00Z",
+     "delivery_address_label": "Bengaluru city centre (no address on profile)"
+    },
+    "replayed": true,
+    "cart_cleared": false
+   }
+  }
+ ]
+}
