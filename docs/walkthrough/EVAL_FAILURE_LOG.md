@@ -20,4 +20,4 @@
 
 ## Entries
 
-*(none yet)*
+*(none yet: no evaluation suite has run. M1 engineering failures and their fixes, such as the description-leak-by-spread bug and the vacuous NULL check, are recorded in `docs/M1_DATA_AND_SAFETY.md` §14. They are not eval failures.)*

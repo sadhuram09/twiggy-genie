@@ -38,21 +38,57 @@ jobs:
       - name: Enable pinned pnpm (corepack, from packageManager)
         run: corepack enable pnpm && pnpm --version
       - run: pnpm install --frozen-lockfile
+      - name: Fetch official dataset and verify SHA-256 (git-ignored; used by real-data tests)
+        run: pnpm dataset:fetch
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm format:check
+      - name: Migrations match the schema (no drift)
+        run: |
+          pnpm db:check
+          pnpm db:generate
+          test -z "$(git status --porcelain drizzle)" || { git status --porcelain drizzle; exit 1; }
       - run: pnpm test
       - name: Integration tests (real PostgreSQL)
         run: pnpm test:integration
         env:
           TEST_DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/twiggy_ci
+      - name: Migrate and seed twice (idempotency)
+        env:
+          DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/twiggy_ci
+        run: |
+          pnpm -s db:migrate
+          pnpm -s db:migrate
+          pnpm -s db:seed > "$RUNNER_TEMP/seed1.json"
+          pnpm -s db:seed > "$RUNNER_TEMP/seed2.json"
+          pnpm -s db:status
+          node -e '
+            const fs = require("fs");
+            const [a, b] = ["seed1", "seed2"].map((f) => JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/" + f + ".json", "utf8")));
+            const ok = a.restaurants.total === 120 && a.dishes.total === 3000 && a.cities === 6 &&
+              b.restaurants.unchanged === 120 && b.dishes.unchanged === 3000 &&
+              b.restaurants.inserted + b.restaurants.updated + b.dishes.inserted + b.dishes.updated === 0;
+            console.log(JSON.stringify({ first: [a.restaurants, a.dishes], second: [b.restaurants, b.dishes] }));
+            process.exit(ok ? 0 : 1);'
       - run: pnpm build
-      - name: Production smoke test
+      - name: Production smoke test (no database)
         run: |
           NODE_ENV=production HOST=127.0.0.1 PORT=3000 node dist/server/main.js &
           for i in $(seq 1 20); do curl -fsS http://127.0.0.1:3000/healthz && break; sleep 0.5; done
           curl -fsS http://127.0.0.1:3000/ | grep -q 'id="root"'
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/readyz)" = "503"
+          kill $!
+      - name: Production smoke test (seeded database → ready)
+        env:
+          DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/twiggy_ci
+        run: |
+          NODE_ENV=production HOST=127.0.0.1 PORT=3001 node dist/server/main.js &
+          for i in $(seq 1 40); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/readyz) && [ "$code" = "200" ] && break
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:3001/readyz | grep -q '"catalog":{"status":"ready"}'
+          kill $!
 
   dataset:
     name: Dataset checksum verification

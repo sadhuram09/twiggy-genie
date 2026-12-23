@@ -2,7 +2,19 @@
 
 **Source of requirements:** the organizer's competition brief (kept locally as `docs/COMPETITION_BRIEF.md`; not published until redistribution is confirmed, D37).
 
-**Status:** every row is **Designed, not implemented** (R02).
+**Status:** rows are **Designed, not implemented** (R02) unless marked below.
+
+**Implemented in M1** (domain and database layer; the HTTP and MCP surfaces follow in M2 and M3):
+
+| Rows | Where | Tests |
+|---|---|---|
+| M2.1 (search filters) | `domain/search.ts` | `search.test.ts`, `catalogue-safety.test.ts` |
+| M2.2 (ETA) | `domain/eta.ts` | R001 → 43 min |
+| M2.5 (closed restaurants) | Rule `RESTAURANT_CLOSED` | Unit and real-data tests; cart and checkout enforcement is M2 |
+| M5.1, M5.2 (allergen and diet) | `domain/{allergens,diet,safety}.ts` | Matrix and real-trap tests |
+| M5.3 (₹2,000), rule only | `evaluateMoney` | Exact boundary tests; the challenge flow is M2 |
+| M5.4 (injection) | Projections and catalogue copy | `injection-boundary.test.ts` |
+| M1.2 and M1.3 (tables) | `db/schema.ts` | `constraints.db.test.ts` |
 
 **Test ids**
 - A/B/C prefixes refer to `research/R02_EVALUATION_STRATEGY.md`.

@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import { requestId } from 'hono/request-id';
 import { secureHeaders } from 'hono/secure-headers';
 
+import type { CatalogState } from './catalog/service.js';
 import type { Database } from './db/client.js';
 import { HttpError, errorBody } from './http/errors.js';
 import type { Logger } from './logger.js';
@@ -13,7 +14,9 @@ import type { Logger } from './logger.js';
 export interface AppDeps {
   logger: Logger;
   /** null when DATABASE_URL is not configured; readiness then reports not_ready truthfully. */
-  db: Database | null;
+  db: Pick<Database, 'ping'> | null;
+  /** In-memory catalogue; when provided, readiness also requires it to be loaded. */
+  catalog?: { readonly state: CatalogState } | null;
   /** Directory containing the built SPA (index.html + assets). Absent in dev and in tests. */
   webDistDir?: string;
 }
@@ -27,7 +30,7 @@ const API_PREFIXES = ['/api/', '/mcp'];
 const isApiPath = (p: string): boolean =>
   p === '/api' || API_PREFIXES.some((prefix) => p === prefix || p.startsWith(prefix));
 
-export function createApp({ logger, db, webDistDir }: AppDeps): Hono {
+export function createApp({ logger, db, catalog, webDistDir }: AppDeps): Hono {
   const app = new Hono();
 
   app.use('*', requestId());
@@ -74,9 +77,13 @@ export function createApp({ logger, db, webDistDir }: AppDeps): Hono {
   app.get('/readyz', async (c) => {
     c.header('Cache-Control', 'no-store');
     const database = await checkDatabase(db, logger, c.get('requestId'));
-    const ready = database.status === 'ok';
+    const catalogCheck = catalog ? { status: catalog.state } : undefined;
+    const ready = database.status === 'ok' && (!catalog || catalog.state === 'ready');
     return c.json(
-      { status: ready ? 'ready' : 'not_ready', checks: { database } },
+      {
+        status: ready ? 'ready' : 'not_ready',
+        checks: { database, ...(catalogCheck ? { catalog: catalogCheck } : {}) },
+      },
       ready ? 200 : 503,
     );
   });
@@ -98,7 +105,7 @@ export function createApp({ logger, db, webDistDir }: AppDeps): Hono {
 }
 
 async function checkDatabase(
-  db: Database | null,
+  db: Pick<Database, 'ping'> | null,
   logger: Logger,
   reqId: string,
 ): Promise<DatabaseCheck> {

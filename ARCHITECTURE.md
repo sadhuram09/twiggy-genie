@@ -19,24 +19,34 @@ The canonical architecture document is **[docs/ARCHITECTURE.md](docs/ARCHITECTUR
 - [research/R02_MCP_AND_TOOL_CONTRACTS.md](research/R02_MCP_AND_TOOL_CONTRACTS.md) and [research/R02_TOOL_SCHEMAS.json](research/R02_TOOL_SCHEMAS.json): tool contracts
 - [research/R02_SECURITY_AND_CONFIRMATION.md](research/R02_SECURITY_AND_CONFIRMATION.md): guardrails and the confirmation protocol
 
-**Current code layout (M0):**
+**Current code layout (M1):**
 
 ```
-src/server/        main.ts (entry, graceful shutdown) · app.ts (routes, middleware) · config.ts (env validation)
-                   logger.ts (JSON + redaction) · http/errors.ts · db/client.ts (pool + readiness ping)
-src/web/           React placeholder page (Vite)
-scripts/dataset/   manifest.json · dataset.ts · fetch-dataset.ts (hash-verified acquisition)
-tests/unit/        app, config, logger, dataset
-tests/integration/ readiness against real PostgreSQL (TEST_DATABASE_URL)
-research/          R01 audit, R02 research (design inputs)
-docs/              architecture, decisions, plan, traceability, development, deployment, walkthrough
+src/server/
+  main.ts                   entry: config, pool, catalogue load/refresh, graceful shutdown
+  app.ts                    routes, middleware; /readyz = database + catalogue
+  config.ts · logger.ts · http/errors.ts
+  db/      schema.ts (Drizzle tables, constraints) · client.ts (pool + ORM) · migrate.ts · errors.ts
+  catalog/ dataset.ts (strict record validation) · ingest.ts (transactional upsert) ·
+           service.ts (in-memory cache lifecycle) · injection.ts (audit detector)
+  domain/  types · money · diet · allergens · eta · catalog · safety · search · projections
+           (pure: no HTTP, no LLM, no database)
+drizzle/            versioned SQL migrations (0000 generated, 0001 triggers)
+scripts/dataset/    manifest.json · dataset.ts · fetch-dataset.ts · official.ts (verified loader)
+scripts/db/         migrate.ts (db:migrate, db:status) · seed.ts (db:seed)
+scripts/bench/      catalog-bench.ts
+src/web/            React placeholder page (Vite)
+tests/unit/         app, config, logger, dataset, domain/*, catalog/*, dataset-real/* (runtime-read dataset)
+tests/integration/  readiness, migrations, constraints, ingestion (real PostgreSQL, TEST_DATABASE_URL)
+docs/               architecture, M1 data & safety, decisions, plan, traceability, walkthrough
 ```
 
 **Planned modules** (created when their milestone starts):
 
 | Module | Milestone |
 |---|---|
-| `src/server/{catalog,policy,commerce}` | M1–M2 |
+| `src/server/{catalog,domain}` | M1 (done) |
+| `src/server/commerce` | M2 |
 | `src/server/auth` | M2 |
 | `src/server/mcp` | M3 |
 | `src/server/genie` | M4 |

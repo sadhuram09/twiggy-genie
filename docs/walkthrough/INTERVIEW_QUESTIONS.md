@@ -112,6 +112,22 @@
     - Single instance.
     - `open_hours` isn't enforced, by design: the brief names only `is_open`.
 
+26. **Why keep the catalogue in memory if PostgreSQL is the source of truth?** (M1)
+    - Search evaluates diet, allergens and ETA per dish. In memory those rules exist once, in TypeScript.
+    - The catalogue is about 1.8 MB, and search p50 is 2–5 ms (measured).
+    - The cache holds only immutable catalogue data. It swaps atomically and is never partially visible.
+    - Checkout re-reads price and `is_open` inside its transaction, so staleness can't bypass validation.
+
+27. **How do you know a raw description can't leak?** (M1)
+    - Domain types have no description field, and `buildCatalog` copies declared fields explicitly. A spread almost leaked it; that was a real M1 bug.
+    - DTOs are allow-listed.
+    - A test serializes search output for all 8 injected restaurants and checks that no payload trigram appears. The payload is read from the dataset at runtime and never committed.
+
+28. **What stops an approval from overriding an allergy?** (M1)
+    - The decision is three-valued. Any hard violation yields `rejected` before approvals are even considered.
+    - Only two approval codes exist (`over_default_budget`, `high_value_over_2000`), and each needs its own acknowledgement.
+    - This is tested with every approval acknowledged.
+
 25. **What would you do with another week?**
     - OAuth for MCP with PRM, plus out-of-band human approval (elicitation or an approval link).
     - Geocoded addresses.

@@ -25,11 +25,19 @@
     "test:all": "vitest run",
     "dataset:fetch": "tsx scripts/dataset/fetch-dataset.ts",
     "dataset:verify": "tsx scripts/dataset/fetch-dataset.ts --verify-only",
-    "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run test && pnpm run build"
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run test && pnpm run build",
+    "db:generate": "drizzle-kit generate",
+    "db:check": "drizzle-kit check",
+    "db:migrate": "tsx --env-file-if-exists=.env scripts/db/migrate.ts",
+    "db:status": "tsx --env-file-if-exists=.env scripts/db/migrate.ts --status",
+    "db:seed": "tsx --env-file-if-exists=.env scripts/db/seed.ts",
+    "db:seed:dry-run": "tsx scripts/db/seed.ts --dry-run",
+    "bench": "tsx scripts/bench/catalog-bench.ts"
   },
   "packageManager": "pnpm@10.34.10+sha512.d3f54fd81d194586d220d5aeb3989e627aa3cd0ad8a26162bae2a4a6e0a4178d5e99056d8d33f63034b0633da942c7f59f843baba3716a9837a826c9aaa01e4a",
   "dependencies": {
     "@hono/node-server": "2.1.13",
+    "drizzle-orm": "0.45.4",
     "hono": "4.13.28",
     "postgres": "3.4.11",
     "react": "19.3.1",
@@ -42,6 +50,7 @@
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.4.0",
+    "drizzle-kit": "0.31.11",
     "eslint": "10.17.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "17.15.1",

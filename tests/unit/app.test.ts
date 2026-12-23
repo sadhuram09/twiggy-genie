@@ -12,7 +12,7 @@ import { createLogger } from '../../src/server/logger.js';
 const lines: string[] = [];
 const logger = createLogger('debug', (line) => lines.push(line));
 
-const fakeDb = (ping: () => Promise<void>): Database => ({
+const fakeDb = (ping: () => Promise<void>): Pick<Database, 'ping' | 'close'> => ({
   ping,
   close: () => Promise.resolve(),
 });

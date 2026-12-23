@@ -33,7 +33,7 @@ pnpm install --frozen-lockfile
 | `pnpm check` | Typecheck, lint, format check, unit tests and build (run before pushing) |
 | `pnpm dataset:fetch` / `pnpm dataset:verify` | See [DATASET.md](DATASET.md) |
 
-## Local PostgreSQL (optional in M0)
+## Local PostgreSQL
 
 You can use any PostgreSQL 16. Two options that need no paid services:
 
@@ -74,3 +74,22 @@ TEST_DATABASE_URL=postgres://twiggy@127.0.0.1:55432/twiggy pnpm test:integration
 - **Logging:** use the injected `Logger`, never `console`. Never log request bodies, headers, tokens or confirmation ids. The logger redacts known secret patterns as a backstop, not as a licence.
 - **Configuration:** add an environment variable to `src/server/config.ts` (validated) and `.env.example` in the same change.
 - **Honesty:** don't add placeholder endpoints that pretend to succeed. Unimplemented routes return 404.
+
+## Database workflow (M1)
+
+```bash
+export DATABASE_URL=postgres://tgtest@127.0.0.1:55432/twiggy_dev   # any PostgreSQL 16 database
+pnpm dataset:fetch          # once: download and checksum-verify the dataset (git-ignored)
+pnpm db:migrate             # apply pending migrations (forward only, advisory-locked)
+pnpm db:status              # applied/pending; exit 1 if anything is pending
+pnpm db:seed                # verify + validate + ingest the catalogue; safe to repeat
+pnpm db:seed:dry-run        # verify + validate only
+TEST_DATABASE_URL=postgres://tgtest@127.0.0.1:55432/twiggy_test pnpm test:integration
+```
+
+- **Changing the schema:**
+  1. Edit `src/server/db/schema.ts`.
+  2. Run `pnpm db:generate` and commit the new file in `drizzle/`.
+  3. Triggers and functions go in a custom migration (`pnpm exec drizzle-kit generate --custom --name <name>`).
+- **Never edit a migration that has been released.** CI fails if the schema and the migrations disagree.
+- Integration tests reset their database. The helper refuses any database whose name doesn't end in `_test` or `_ci`.

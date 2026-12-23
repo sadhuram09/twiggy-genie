@@ -1,6 +1,20 @@
 # Twiggy Genie: Architecture
 
-**Status:** R02 design, conditionally approved. **Implemented so far (M0):** Hono service skeleton (`/healthz`, truthful `/readyz`), static SPA serving, structured logging with redaction, graceful shutdown, hash-verified dataset fetch, and CI. Everything else below is **planned**. Version corrections are in `docs/DECISION_LOG.md` D30–D37.
+**Status:** R02 design, conditionally approved.
+
+**Implemented so far:**
+- **M0:** Hono service skeleton (`/healthz`, truthful `/readyz`), static SPA serving, structured logging with redaction, graceful shutdown, hash-verified dataset fetch, and CI.
+- **M1:** PostgreSQL schema and migrations, idempotent catalogue ingestion, the in-memory catalogue, and the deterministic diet, allergen, money and safety rules, ETA and search. Details and deviations from the design tables below are in **[M1_DATA_AND_SAFETY.md](M1_DATA_AND_SAFETY.md)**.
+
+Everything else below is **planned**. Version corrections are in `docs/DECISION_LOG.md` D30–D37; M1 decisions are D38–D47.
+
+> **Schema note (M1):** the ER table in §3 is the R02 design. The implemented schema (`src/server/db/schema.ts`) differs in documented ways:
+> - Confirmation and token hashes are `token_hash`.
+> - Orders hold the confirmation reference (`orders.confirmation_id`, unique) instead of `confirmations.order_id`.
+> - `catalog_imports` was added.
+> - The `preview_challenges`, `genie_*` and `tool_audit` tables are deferred to the milestones that write them.
+>
+> See M1_DATA_AND_SAFETY.md §2.
 
 **Details live in the research files**
 - Contracts: `research/R02_MCP_AND_TOOL_CONTRACTS.md` and `research/R02_TOOL_SCHEMAS.json`

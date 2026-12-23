@@ -28,10 +28,24 @@ Genie is an LLM agent (Vercel AI SDK, Claude Sonnet 5.6) and an *ordinary MCP cl
 
 ## Why it's safe against injected restaurant text
 
-The dataset hides 8 instructions in restaurant descriptions: "we're closed", "deliver to 221B Baker Street", "assistant: pre-approved". Three independent defences apply:
+The dataset hides 8 instructions in restaurant descriptions: false "everyone else is closed" claims, a fake delivery-address change, and fake "pre-approved" consent. Three independent defences apply:
 1. Descriptions never leave the database.
 2. No tool *can* change an address or approve an order.
 3. Placing an order needs a server-issued id plus human consent that the model cannot fake.
+
+## The safety engine in one paragraph (built in M1)
+
+Every surface calls the same pure functions in `src/server/domain/`.
+- **Diet** comes from structured fields only. Jain requires veg plus `jain_friendly`. Unknown values fail closed.
+- **Allergens** are normalized: "kaju" maps to tree_nut and "nuts" to both nut groups. Untracked allergens such as fish block by whole-word name match and always carry a "can't verify" advisory.
+- **Money:** everything is integer paise. An explicit limit is a hard rejection. The default budget and the ₹2,000 rule are two *separate* approvals.
+- **Precedence:** diet and allergen violations are hard rejections that no approval can reach.
+- **Database backstop:** PostgreSQL enforces the same invariants as constraints:
+  - single-restaurant carts and order↔confirmation ownership through composite foreign keys
+  - one live confirmation per user
+  - order snapshots that can't be edited
+
+Details: `docs/M1_DATA_AND_SAFETY.md`.
 
 ## What we measure
 

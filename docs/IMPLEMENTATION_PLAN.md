@@ -35,6 +35,15 @@
 
 ## M1: Data, schema, policy
 
+**Status: done (2026-12-23).** See `docs/M1_DATA_AND_SAFETY.md`. Every acceptance item below is covered by an automated test.
+- Tampered files are refused by the checksum step (`loadOfficialDataset`; M0 `dataset.test.ts` covers the tamper path).
+- The fish trap is covered by all 93 fish dishes, D0352 included.
+
+**Deviations from the plan:**
+- Rules live in `src/server/domain/` (not `policy/`).
+- The seed script is `scripts/db/seed.ts`.
+- `preview_challenges`, `genie_*` and `tool_audit` are deferred to M2, M4 and M3.
+
 **Tasks**
 - Drizzle schema and migration (ARCHITECTURE §3).
 - `scripts/seed.ts` with the hash manifest.

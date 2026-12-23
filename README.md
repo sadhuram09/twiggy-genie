@@ -6,9 +6,9 @@ A food-ordering platform for the **India AI Open 2026** challenge. It has three 
 2. **Authenticated remote MCP server** (Streamable HTTP at `/mcp`) exposing eight ordering tools to any MCP client.
 3. **Genie**, a conversational ordering agent that uses those same MCP tools. Diet, allergen, budget and explicit-confirmation guardrails are enforced in server code, not in prompts.
 
-> **Project status: M0 (foundation).** Only the service skeleton exists today. The commerce API, MCP tools, Genie and the evaluation suite are **planned, not implemented**. This README does not claim any deployment, test score or client compatibility that hasn't been demonstrated.
+> **Project status: M1 (database, catalogue and safety engine).** The service skeleton, schema, catalogue ingestion and deterministic safety rules exist and are tested. The commerce workflows (auth, cart, checkout), MCP tools, Genie and the evaluation suite are **planned, not implemented**. This README does not claim any deployment, test score or client compatibility that hasn't been demonstrated.
 
-## What works today (M0)
+## What works today (M0 + M1)
 
 | Capability | Status |
 |---|---|
@@ -18,13 +18,18 @@ A food-ordering platform for the **India AI Open 2026** challenge. It has three 
 | Structured JSON logging with secret redaction (bearer tokens, `tg_` / `cnf_` ids, API keys, DSN passwords) | Implemented, tested |
 | Graceful shutdown on SIGTERM/SIGINT | Implemented, smoke-tested |
 | Hash-verified dataset download and extraction (`pnpm dataset:fetch`) | Implemented, tested |
-| CI: typecheck, lint, format, unit tests, PostgreSQL integration tests, build, smoke test, dataset checksum | Configured |
+| PostgreSQL schema (14 tables) with versioned Drizzle migrations; DB-level money, quantity, ownership, single-restaurant-cart and immutable-order-snapshot constraints | Implemented, tested on PostgreSQL 16 |
+| Catalogue ingestion: checksum, strict validation, transactional idempotent upsert of 120 restaurants / 3,000 dishes (`pnpm db:seed`) | Implemented, tested (rerun: 0 changes) |
+| Deterministic rules: diet matrix, allergen normalisation (aliases, untracked allergens such as fish), exact paise money, explicit limit, default budget, separate ₹2,000 approval | Implemented, tested |
+| Central ETA model and deterministic search with no-result explanations | Implemented, tested |
+| Injection boundary: raw descriptions never reach any client-facing projection | Implemented, tested on all 8 injected restaurants |
+| CI: typecheck, lint, format, migration drift check, unit and PostgreSQL integration tests, double seed, build, smoke tests, dataset checksum | Configured |
 
 ## Planned (see `docs/IMPLEMENTATION_PLAN.md`)
 
 | Milestone | Scope |
 |---|---|
-| M1 | Drizzle schema and migrations, hash-verified ingestion, deterministic safety rules, search and ETA |
+| M1 | ✅ Done: see [docs/M1_DATA_AND_SAFETY.md](docs/M1_DATA_AND_SAFETY.md) |
 | M2 | Auth, `POST /api/eval/token`, carts, preview and confirmation protocol, order placement, lifecycle simulator |
 | M3 | MCP server: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`; verified with MCP Inspector |
 | M4 | Genie agent with a code-enforced consent gate and streaming tool trace |

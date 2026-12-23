@@ -15,7 +15,9 @@ export default defineConfig({
           name: 'integration',
           include: ['tests/integration/**/*.test.ts'],
           environment: 'node',
-          testTimeout: 20_000,
+          testTimeout: 30_000,
+          // Integration files share one disposable database; run them one at a time.
+          fileParallelism: false,
         },
       },
     ],
