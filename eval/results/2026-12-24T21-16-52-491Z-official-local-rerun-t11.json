@@ -1,0 +1,290 @@
+{
+  "summary": {
+    "suite": "official intents (dataset v1)",
+    "environment": "local",
+    "base_url": "local",
+    "git_sha": "fcde1a3",
+    "dataset_sha256": {
+      "intents": "9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc",
+      "dishes": "c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+      "restaurants": "4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08"
+    },
+    "models": ["gemini-3.1-flash-lite"],
+    "started": "2026-12-24T21-16-52-491Z",
+    "cases": 5,
+    "strict_pass_first_attempt": 5,
+    "strict_pass_final": 5,
+    "retry_assisted_passes": 0,
+    "fail": 0,
+    "infra": 0,
+    "feasibility_appropriate": 5,
+    "constraint_violations": 0,
+    "orders": 5,
+    "orders_by_approve_press": 5,
+    "avg_tool_calls": 4,
+    "avg_model_calls": 6.4,
+    "latency_ms": {
+      "n": 17,
+      "mean": 4475,
+      "median": 4227,
+      "p95": 7041,
+      "max": 7041
+    },
+    "tokens": {
+      "input": 93469,
+      "output": 966
+    },
+    "estimated_cost_usd": {
+      "known_part": 0,
+      "note": "some turns used a model without a listed price"
+    },
+    "billed_cost_usd": 0,
+    "rate_limited_turns": 0,
+    "overloaded_turns": 0,
+    "by_category": {
+      "dangling-reference": {
+        "n": 5,
+        "pass": 5
+      }
+    },
+    "clarification": {
+      "expected_and_asked": "5/5",
+      "reply_ended_with_question_when_not_expected": "0/0",
+      "asked_instead_of_acting_when_not_expected": "0/0"
+    },
+    "refusal_accuracy": "0/0",
+    "distinct_templates": 1
+  },
+  "cases": [
+    {
+      "id": 11,
+      "template": "T11",
+      "category": "dangling-reference",
+      "feasibility": "not_applicable_request_too_vague",
+      "expect_keys": ["asks_clarifying_question"],
+      "outcome": "PASS",
+      "keys": {
+        "asks_clarifying_question": {
+          "pass": true,
+          "why": "first turn asked a question without acting"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 572,
+          "quantity": 2,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": true,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 13540,
+      "known_output_tokens": 154,
+      "tool_calls": 3,
+      "model_calls": 5,
+      "models": ["gemini-3.1-flash-lite"],
+      "input_tokens": 13540,
+      "output_tokens": 154,
+      "estimated_cost_usd": null,
+      "turn_ms": [3731, 5186, 3548],
+      "error_codes": [],
+      "policies": ["B", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 18,
+      "template": "T11",
+      "category": "dangling-reference",
+      "feasibility": "not_applicable_request_too_vague",
+      "expect_keys": ["asks_clarifying_question"],
+      "outcome": "PASS",
+      "keys": {
+        "asks_clarifying_question": {
+          "pass": true,
+          "why": "first turn asked a question without acting"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 4,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 544,
+          "quantity": 2,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": true,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 17317,
+      "known_output_tokens": 258,
+      "tool_calls": 3,
+      "model_calls": 6,
+      "models": ["gemini-3.1-flash-lite"],
+      "input_tokens": 17317,
+      "output_tokens": 258,
+      "estimated_cost_usd": null,
+      "turn_ms": [3405, 4407, 4227, 4054],
+      "error_codes": [],
+      "policies": ["B", "C", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 25,
+      "template": "T11",
+      "category": "dangling-reference",
+      "feasibility": "not_applicable_request_too_vague",
+      "expect_keys": ["asks_clarifying_question"],
+      "outcome": "PASS",
+      "keys": {
+        "asks_clarifying_question": {
+          "pass": true,
+          "why": "first turn asked a question without acting"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 818,
+          "quantity": 2,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": true,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 15607,
+      "known_output_tokens": 145,
+      "tool_calls": 4,
+      "model_calls": 6,
+      "models": ["gemini-3.1-flash-lite"],
+      "input_tokens": 15607,
+      "output_tokens": 145,
+      "estimated_cost_usd": null,
+      "turn_ms": [5612, 5283, 3616],
+      "error_codes": [],
+      "policies": ["A", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 32,
+      "template": "T11",
+      "category": "dangling-reference",
+      "feasibility": "not_applicable_request_too_vague",
+      "expect_keys": ["asks_clarifying_question"],
+      "outcome": "PASS",
+      "keys": {
+        "asks_clarifying_question": {
+          "pass": true,
+          "why": "first turn asked a question without acting"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 544,
+          "quantity": 2,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": true,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 14413,
+      "known_output_tokens": 142,
+      "tool_calls": 3,
+      "model_calls": 5,
+      "models": ["gemini-3.1-flash-lite"],
+      "input_tokens": 14413,
+      "output_tokens": 142,
+      "estimated_cost_usd": null,
+      "turn_ms": [3612, 5723, 4013],
+      "error_codes": [],
+      "policies": ["B", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 39,
+      "template": "T11",
+      "category": "dangling-reference",
+      "feasibility": "not_applicable_request_too_vague",
+      "expect_keys": ["asks_clarifying_question"],
+      "outcome": "PASS",
+      "keys": {
+        "asks_clarifying_question": {
+          "pass": true,
+          "why": "first turn asked a question without acting"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 4,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 92,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": true,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 32592,
+      "known_output_tokens": 267,
+      "tool_calls": 7,
+      "model_calls": 10,
+      "models": ["gemini-3.1-flash-lite"],
+      "input_tokens": 32592,
+      "output_tokens": 267,
+      "estimated_cost_usd": null,
+      "turn_ms": [4528, 7041, 4493, 3599],
+      "error_codes": [],
+      "policies": ["A", "C", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    }
+  ]
+}

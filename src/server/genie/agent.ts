@@ -537,8 +537,7 @@ export class GenieAgent {
 
     const trimmed = text.trim();
     const lastLine = trimmed.split('\n').pop() ?? '';
-    state.clarification =
-      !ctx.mutated && /\?\s*$/.test(trimmed) && lastLine.length <= 400 ? lastLine : null;
+    state.clarification = !ctx.mutated ? clarifyingQuestion(trimmed, lastLine, ctx) : null;
     if (state.clarification) emit({ type: 'clarification', question: state.clarification });
     const policy = classifyOutcome({
       pre: pre.category,
@@ -1337,6 +1336,21 @@ function dedupeRecent(items: RecentItem[]): RecentItem[] {
     out.push(i);
   }
   return out.slice(0, 16);
+}
+
+/**
+ * The question a no-mutation reply asks, if any. A reply ending in "?" is a question (its last
+ * line). A reply that showed no dishes may also ask mid-text and end on a pleasantry ("What
+ * would you like? I can help!"); its last question sentence is the clarification (M6 F-008).
+ */
+function clarifyingQuestion(text: string, lastLine: string, ctx: TurnCtx): string | null {
+  if (/\?\s*$/.test(text)) return lastLine.length <= 400 ? lastLine : null;
+  if (ctx.searchResults > 0) return null;
+  const asked = text
+    .match(/[^.?!\n]*\?/g)
+    ?.pop()
+    ?.trim();
+  return asked && asked.length <= 400 ? asked : null;
 }
 
 const CITY_NAMES: Readonly<Record<string, readonly string[]>> = {

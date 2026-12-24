@@ -475,6 +475,10 @@ function score(run: CaseRun) {
       total_inr: o.total_inr,
       quantity: o.lines.reduce((a: number, l: any) => a + l.quantity, 0),
       lines: o.lines.length,
+      // Server-authoritative tracking state at the end of the case (GET /api/orders/:id).
+      status: o.status,
+      status_history: (o.status_history ?? []).map((h: any) => h.status),
+      simulated: o.simulated,
     })),
     clarification_turn1: typedTurns[0]
       ? of(typedTurns[0].events, 'clarification').length > 0

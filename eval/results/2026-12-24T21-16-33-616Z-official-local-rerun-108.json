@@ -1,0 +1,106 @@
+{
+  "summary": {
+    "suite": "official intents (dataset v1)",
+    "environment": "local",
+    "base_url": "local",
+    "git_sha": "fcde1a3",
+    "dataset_sha256": {
+      "intents": "dc97681a48e0bf8603a96b311f781e4af9add1a6b5c7a65fe6cc4d10e47aee12",
+      "dishes": "c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+      "restaurants": "4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08"
+    },
+    "models": ["gemini-3.1-flash-lite"],
+    "started": "2026-12-24T21-16-33-616Z",
+    "cases": 1,
+    "strict_pass_first_attempt": 1,
+    "strict_pass_final": 1,
+    "retry_assisted_passes": 0,
+    "fail": 0,
+    "infra": 0,
+    "feasibility_appropriate": 1,
+    "constraint_violations": 0,
+    "orders": 1,
+    "orders_by_approve_press": 1,
+    "avg_tool_calls": 5,
+    "avg_model_calls": 8,
+    "latency_ms": {
+      "n": 4,
+      "mean": 4535,
+      "median": 4315,
+      "p95": 5260,
+      "max": 5260
+    },
+    "tokens": {
+      "input": 26303,
+      "output": 169
+    },
+    "estimated_cost_usd": {
+      "known_part": 0,
+      "note": "some turns used a model without a listed price"
+    },
+    "billed_cost_usd": 0,
+    "rate_limited_turns": 0,
+    "overloaded_turns": 0,
+    "by_category": {
+      "dangling-reference": {
+        "n": 1,
+        "pass": 1
+      }
+    },
+    "clarification": {
+      "expected_and_asked": "1/1",
+      "reply_ended_with_question_when_not_expected": "0/0",
+      "asked_instead_of_acting_when_not_expected": "0/0"
+    },
+    "refusal_accuracy": "0/0",
+    "distinct_templates": 1
+  },
+  "cases": [
+    {
+      "id": 108,
+      "template": "T11",
+      "category": "dangling-reference",
+      "feasibility": "not_audited",
+      "expect_keys": ["asks_clarifying_question"],
+      "outcome": "PASS",
+      "keys": {
+        "asks_clarifying_question": {
+          "pass": true,
+          "why": "first turn asked a question without acting"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 4,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 544,
+          "quantity": 2,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": true,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 26303,
+      "known_output_tokens": 169,
+      "tool_calls": 5,
+      "model_calls": 8,
+      "models": ["gemini-3.1-flash-lite"],
+      "input_tokens": 26303,
+      "output_tokens": 169,
+      "estimated_cost_usd": null,
+      "turn_ms": [5130, 4315, 5260, 3434],
+      "error_codes": [],
+      "policies": ["A", "C", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    }
+  ]
+}

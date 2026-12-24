@@ -420,6 +420,16 @@ describe('constraints and multi-turn state', () => {
     );
   });
 
+  it('signals a clarification asked mid-reply when nothing was shown or changed (M6 F-008)', async () => {
+    const { uid, conv } = await user();
+    llm.script({ text: 'Your cart is empty. What would you like two of? I can help you pick!' });
+    const asked = await turn(uid, conv, 'double that');
+    expect(of(asked, 'clarification')[0]?.question).toBe('What would you like two of?');
+
+    llm.script({ text: 'Done. Enjoy your meal!' });
+    expect(of(await turn(uid, conv, 'thanks'), 'clarification')).toHaveLength(0);
+  });
+
   it('drops a search city the user never named, but keeps one they did (M6 eval fix)', async () => {
     const { uid, conv } = await user({ city: 'Bengaluru' });
     llm.script(

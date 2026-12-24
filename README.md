@@ -156,7 +156,22 @@ Details: [docs/DATASET.md](docs/DATASET.md).
 
 ## Evaluation results
 
-None yet. Results will be generated from committed run artifacts in M6. No numbers are reported before then.
+Official dataset: `twiggy_genie_v1`, 40 intents. Run with real Gemini (free tier), the Genie agent, `/mcp` over HTTP and PostgreSQL. Each intent uses a fresh synthetic user and a deterministic simulated user. Scoring is strict per `expect` key, with the rubric fixed before the first run. Full method, per-id results and limitations: [docs/M6_EVALUATION.md](docs/M6_EVALUATION.md). Sanitized artifacts: `eval/results/`.
+
+| Run | Env | Commit | n | Strict pass (1st / with retry) | Violations | Avg tools | p95 turn |
+|---|---|---|---|---|---|---|---|
+| Baseline | local | 8644527 | 40 | 34 / 38 | 0 | 4.47 | 16.1 s |
+| Final | local | fcde1a3 | 40 | **36 / 39** | **0** | 3.45 | 11.1 s |
+| Public subset | public | deployed 8644527 | 6 | 6 / 6 | 0 | 3.67 | 11.3 s |
+| Unseen paraphrases (own wording) | local | fcde1a3 | 10 | 8 / 8 | 0 | 3.1 | 7.0 s |
+
+Notes:
+- **Models.** The primary model is `gemini-3.5-flash-lite`; the fallback `gemini-3.1-flash-lite` carried most of the final run after the primary's daily quota ran out.
+- **Remaining failure.** The one official failure (intent 34) asks for a dish that does not exist in the dataset for that profile. Genie explains this correctly, and the feasibility-aware score is 40/40.
+- **Cost.** Billed cost was $0 (free tier).
+- **Other suites.** The internal adversarial suites are separate from the organisers' hidden tests: MCP adversarial 19/19, plus 43 Genie integration tests.
+
+Reproduce: `EVAL_BASE=http://127.0.0.1:3000 pnpm eval:official`. This needs the dataset in `data/` and a Gemini key, and the requests are paced for the free tier.
 
 ## Licence
 

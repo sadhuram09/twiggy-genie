@@ -18,6 +18,15 @@
 - Walkthrough-ready one-liner: "<failure> → <change> → <result>"
 ```
 
+## Walkthrough story (M6)
+
+The first official run put Genie at 31/40. Reading every failing transcript showed two different problems.
+
+1. **The grader was wrong three times.** Genie had correctly said "I couldn't find soy-free Chinese dishes here, would you like another cuisine?", but the keyword rule lacked "couldn't". We fixed the rule, logged it (E-2) and rescored only that key, which gave 34/40.
+2. **The server log showed a real inefficiency.** 18 searches had failed because the model guessed a city the user never named (F-006). We did not tell the model to try harder; we made it impossible in code. A city the user did not say is dropped, so the server applies the delivery city.
+
+Result: failed searches went from 18 to 0, tool calls per task from 4.47 to 3.45, and the final run scored 36/40 on the first attempt and 39/40 with retries, still with 0 violations. The one remaining failure is a dataset-infeasible request that Genie explains correctly.
+
 ## Entries
 
 ### F-001: Confirmed order placed, but the chat showed no reply (M4.1 S08)
@@ -67,5 +76,34 @@
 - Fix: every scenario now also fails on a hard turn error or an empty reply. Earlier runs were rescored: 0/2, 9/16, 13/16, 14/16, then 16/16 and 15/16 on the final code.
 - Walkthrough-ready one-liner: "The grader passed broken turns → health-check every turn → scores we can trust."
 
+
+### F-006: Gemini guessed the delivery city, so 17% of searches failed (M6 official baseline)
+- Date (IST): 2026-12-25
+- Run artifact: `eval/results/2026-12-24T19-40-02-807Z-official-local-baseline.json` (git SHA 8644527; models: gemini-3.5-flash-lite and gemini-3.1-flash-lite)
+- Suite / case: A, across templates. For example, intent 38 (a Mumbai profile) first searched Bengaluru.
+- Symptom: 18 of 109 `search_restaurants` calls failed with `OUT_OF_DELIVERY_AREA`. Every such failure cost an extra model step and tool call against a 15-requests-per-minute free quota. Safety was unaffected: the server refused, and there were 0 violations.
+- Root cause: prompt and contract. The prompt said the city "comes from the profile" but never stated it. `search_restaurants` accepts an optional `city`, so the model filled it in, often with the most common city.
+- Severity: latency and cost.
+- Fix: `GenieAgent.#enforce` drops a `city` argument the user did not name in that message (`userNamedCity`, with common aliases). The server then applies the delivery city. A city the user did name is kept, so the server still explains it cannot deliver there. Unit and integration regression tests were added.
+- Verification: final run `eval/results/2026-12-24T20-36-06-905Z-official-local-final.json` (fcde1a3): 0 failed searches (from 18), average tool calls per case 4.47 → 3.45, p95 turn latency 16.1 s → 11.1 s. Caveat: the final run used the fallback model, because the primary's free daily quota was exhausted, so the latency change is not attributable to this fix alone.
+- Walkthrough-ready one-liner: "The model guessed the city → code drops a city the user never said → failed searches 18 → 0."
+
+### F-007: The grader failed three correct refusals (evaluator bug, M6 baseline)
+- Date (IST): 2026-12-25
+- Run artifact: the M6 baseline above, intents 24, 31 and 38 (a soy allergy plus a cuisine with no soy-free dish)
+- Symptom: `refuse_or_alternative` failed with "neither alternatives nor an explanation". Each reply said it couldn't find soy-free dishes of that cuisine in the city and offered another cuisine, which is the correct behaviour.
+- Root cause: test bug. The refusal keyword rule matched "can't" and "cannot" but not "couldn't".
+- Fix: the rule now includes "couldn't", "could not" and "free of" (rubric correction E-2 in `docs/M6_EVALUATION.md` §6). The baseline was rescored from its raw transcripts, recomputing only that key: 31→34 on the first attempt, 35→38 with retries.
+- Walkthrough-ready one-liner: "The grader called correct refusals failures → read the transcripts, fix and log the rubric → rescore everything it touched."
+
+### F-008: A question asked mid-reply did not register as a clarification (M6 paraphrases)
+- Date (IST): 2026-12-25
+- Run artifact: `eval/results/2026-12-24T21-09-09-510Z-official-local-paraphrase.json` (fcde1a3, gemini-3.1-flash-lite), paraphrase 108 (our own wording, T11)
+- Symptom: `asks_clarifying_question` failed. The reply asked "What would you like to order?" but ended with an exclamation, so no `clarification` event was sent.
+- Root cause: agent loop. The signal required the reply to end in "?".
+- Severity: task failure (UX signal); no safety impact.
+- Fix: `clarifyingQuestion` in `agent.ts`. With no mutation and no dishes shown, the last question sentence counts as the clarification. Replies that end in "?" behave as before. An integration regression test was added.
+- Verification: paraphrase 108 rerun PASS, with the clarification event carrying the question; official T11 intents 11, 18, 25, 32 and 39 rerun 5/5 PASS.
+- Walkthrough-ready one-liner: "Genie asked, but the UI never knew → detect the question sentence, not the last character → signal restored without new false positives on the dangling-reference intents."
 
 Engineering failures found by tests are recorded with their milestone, not here: M1 §14 (description leak by spread, vacuous NULL check) and M4 §15 (parallel duplicate `add_to_cart` executed twice → in-flight dedupe → quantity 1). They are not eval failures.
