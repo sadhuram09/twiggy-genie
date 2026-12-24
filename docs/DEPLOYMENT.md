@@ -35,6 +35,10 @@
 | `PUBLIC_URL` | Recommended | `https://<service>.onrender.com`. Used for Origin checks from M2. |
 | `MCP_ALLOWED_ORIGINS` | No | Extra browser origins for `/mcp` (comma-separated). Non-browser MCP clients send no `Origin` and are unaffected. |
 | `MCP_TIMEOUT_MS` | No | Per-request bound for `/mcp`, default 30000 |
+| `TRUST_PROXY` | On Render | `true` (one proxy hop) |
+| `AUTH_HASH_CONCURRENCY` | No | `1` on a 512 MB instance (default 2) |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | For Genie | Secret. Without it Genie reports "not configured"; MCP is unaffected |
+| `GENIE_*` | No | See `docs/DEVELOPMENT.md` (Genie section) |
 | `LOG_LEVEL` | No | `info` by default |
 | `PORT` | No | Render injects it; the app reads it |
 | `HOST` | No | Defaults to `0.0.0.0` in production |
@@ -55,7 +59,7 @@ Future variables are listed in `.env.example`: session secret, eval-token switch
 
 ## Database migrations (from M1)
 
-Migrations are drizzle-kit SQL files committed under the repository. They run before the server listens, guarded by a PostgreSQL advisory lock, so concurrent instances can't race. Rollback: deploy the previous commit. Migrations are written to be additive during the judging window.
+Migrations are drizzle-kit SQL files committed under the repository. They are applied by `pnpm db:migrate` (a release/build step; the server does not migrate on start), guarded by a PostgreSQL advisory lock, so concurrent runners can't race. Rollback: deploy the previous commit. Migrations are written to be additive during the judging window.
 
 ## Dataset ingestion (from M1)
 
@@ -63,6 +67,10 @@ Migrations are drizzle-kit SQL files committed under the repository. They run be
 2. `pnpm db:seed` (M1) loads restaurants and dishes in one transaction and asserts the counts (120 / 3,000). It is idempotent.
 
 On Render this will run as part of the release steps, documented when M1 lands.
+
+## Free staging (M4 plan; not yet deployed)
+
+The owner authorised free staging only (no paid plan, no card). Steps, caveats and verification are in `docs/M4_GENIE_AGENT.md` §17: Neon free PostgreSQL plus a Render **Free** web service whose build command also runs `pnpm dataset:fetch && pnpm db:migrate && pnpm db:seed`. Render free instances sleep when idle, so availability for hidden tests is **not claimed** until observed.
 
 ## Fallbacks (R02 research)
 

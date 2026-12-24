@@ -2,13 +2,19 @@ import { serve } from '@hono/node-server';
 
 import { createApp } from './app.js';
 import { CatalogService } from './catalog/service.js';
+import { setHashConcurrency } from './auth/passwords.js';
 import { defaultRateLimits } from './auth/rate-limit.js';
 import { createCommerceServices } from './commerce/index.js';
 import { ConfigError, loadConfig } from './config.js';
 import { createDatabase } from './db/client.js';
 import { describeDbError } from './db/errors.js';
 import { createLogger } from './logger.js';
-import { createMcpRoute } from './mcp/http.js';
+import { GenieAgent } from './genie/agent.js';
+import { DEFAULT_LIMITS } from './genie/agent.js';
+import { resolveProvider } from './genie/provider.js';
+import { ConversationStore } from './genie/store.js';
+import { ConfirmationVault } from './genie/vault.js';
+import { createMcpRoute, createUnavailableMcpRoute } from './mcp/http.js';
 import { createMcpEndpoint } from './mcp/server.js';
 
 const CATALOG_SYNC_MS = 60_000;
@@ -28,6 +34,7 @@ function main(): void {
   }
 
   const logger = createLogger(config.LOG_LEVEL).child({ service: 'twiggy-genie' });
+  setHashConcurrency(config.AUTH_HASH_CONCURRENCY);
   const db = config.DATABASE_URL ? createDatabase(config.DATABASE_URL) : null;
   if (!db) logger.warn('DATABASE_URL is not set; /readyz will report not_ready');
 
@@ -97,15 +104,61 @@ function main(): void {
   purgeTimer.unref();
 
   const publicUrl = config.PUBLIC_URL ? new URL(config.PUBLIC_URL) : null;
-  const limits = defaultRateLimits();
+  const limits = defaultRateLimits(config.GENIE_TURNS_PER_HOUR);
   const mcpHandler = services && db ? createMcpEndpoint({ api: services, db, logger }) : null;
+
+  // Genie (M4): talks to this server's own /mcp over HTTP like any other MCP client.
+  const resolved = resolveProvider(config);
+  if (!resolved.ok) logger.warn('genie language model not configured', { reason: resolved.reason });
+  const genieStore = db
+    ? new ConversationStore(db, () => new Date(), config.GENIE_RETENTION_DAYS)
+    : null;
+  const genie =
+    services && genieStore
+      ? {
+          agent: new GenieAgent({
+            store: genieStore,
+            vault: new ConfirmationVault(),
+            mcpUrl: config.GENIE_MCP_URL ?? `http://127.0.0.1:${config.PORT}/mcp`,
+            issueToken: async (userId) => {
+              const t = await services.auth.issueToken(userId, 'genie');
+              return { token: t.token, tokenId: t.tokenId };
+            },
+            revokeToken: async (userId, tokenId) => {
+              await services.auth.revoke(userId, tokenId);
+            },
+            provider: resolved.ok ? resolved.value : null,
+            limits: {
+              ...DEFAULT_LIMITS,
+              maxSteps: config.GENIE_MAX_STEPS,
+              maxOutputTokens: config.GENIE_MAX_OUTPUT_TOKENS,
+              turnTimeoutMs: config.GENIE_TURN_TIMEOUT_MS,
+            },
+            logger: logger.child({ component: 'genie' }),
+          }),
+          store: genieStore,
+          status: {
+            configured: resolved.ok,
+            provider: resolved.ok ? resolved.value.provider : null,
+            model: resolved.ok ? resolved.value.modelId : null,
+          },
+        }
+      : undefined;
+  const genieRetention = setInterval(() => {
+    genieStore
+      ?.purgeAllExpired()
+      .catch((error: unknown) =>
+        logger.warn('genie retention purge failed', { error: describeDbError(error) }),
+      );
+  }, TOKEN_PURGE_MS);
+  genieRetention.unref();
   const app = createApp({
     logger,
     db,
     catalog,
     api: services
       ? {
-          services,
+          services: genie ? { ...services, genie } : services,
           options: {
             limits,
             publicOrigin: publicUrl ? publicUrl.origin : null,
@@ -128,7 +181,7 @@ function main(): void {
             timeoutMs: config.MCP_TIMEOUT_MS,
             maxBodyBytes: 64 * 1024,
           })
-        : null,
+        : createUnavailableMcpRoute(),
     ...(config.NODE_ENV === 'production' ? { webDistDir: config.WEB_DIST_DIR } : {}),
   });
 

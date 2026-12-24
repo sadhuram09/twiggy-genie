@@ -78,7 +78,9 @@ describe.skipIf(!testDatabaseUrl || !datasetAvailable)(
         body: { max_price_inr: -1 },
       });
       expect(badSearch.body.error.code).toBe('VALIDATION_ERROR');
-      expect(JSON.stringify(badSearch.body)).not.toContain('-1');
+      // The input value is never echoed (checked outside the random request id, which may contain "-1").
+      const { code, message, details } = badSearch.body.error;
+      expect(JSON.stringify({ code, message, details })).not.toContain('-1');
     });
 
     it('requires authentication for every commerce endpoint', async () => {

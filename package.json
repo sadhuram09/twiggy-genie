@@ -35,13 +35,19 @@
     "bench": "tsx scripts/bench/catalog-bench.ts",
     "smoke:backend": "tsx scripts/smoke/backend-e2e.ts",
     "scan:secrets": "secretlint --format unix \"**/*\"",
-    "smoke:mcp": "tsx scripts/smoke/mcp-e2e.ts"
+    "smoke:mcp": "tsx scripts/smoke/mcp-e2e.ts",
+    "smoke:genie": "tsx scripts/smoke/genie-e2e.ts",
+    "genie:chat": "tsx --env-file-if-exists=.env scripts/genie/chat.ts",
+    "genie:eval": "tsx --env-file-if-exists=.env scripts/genie/eval.ts"
   },
   "packageManager": "pnpm@10.34.10+sha512.d3f54fd81d194586d220d5aeb3989e627aa3cd0ad8a26162bae2a4a6e0a4178d5e99056d8d33f63034b0633da942c7f59f843baba3716a9837a826c9aaa01e4a",
   "dependencies": {
+    "@ai-sdk/google": "4.0.149",
+    "@ai-sdk/groq": "4.0.102",
     "@hono/node-server": "2.1.13",
     "@modelcontextprotocol/client": "2.6.0",
     "@modelcontextprotocol/server": "2.6.0",
+    "ai": "7.1.20",
     "drizzle-orm": "0.45.4",
     "hono": "4.13.28",
     "postgres": "3.4.11",

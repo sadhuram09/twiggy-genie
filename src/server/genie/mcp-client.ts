@@ -19,6 +19,16 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
  */
 
 export const MODEL_HIDDEN_TOOLS: ReadonlySet<string> = new Set(['place_order']);
+/**
+ * Tools the model may request but the app runs only after the user confirms (M4): the
+ * orchestrator turns the request into a pending action. Refused here as a second line.
+ */
+export const MODEL_CONFIRM_TOOLS: ReadonlySet<string> = new Set(['cancel_order']);
+/** Arguments only trusted code may set: approval acknowledgements and cart replacement. */
+export const TRUSTED_ONLY_ARGS: Readonly<Record<string, readonly string[]>> = {
+  preview_order: ['acknowledge_over_budget', 'acknowledge_high_value'],
+  add_to_cart: ['replace_cart'],
+};
 const WITHHELD = 'withheld: Genie keeps this; the user approves the order in the app';
 
 export interface GenieMcpOptions {
@@ -29,6 +39,8 @@ export interface GenieMcpOptions {
   /** Upper bound per tool call; the call is aborted after it. Default 20 s. */
   timeoutMs?: number;
   onEvent?: (event: GenieToolEvent) => void;
+  /** A preview held by an earlier turn of the same conversation (from the in-memory vault). */
+  held?: HeldPreview | null;
 }
 
 export interface GenieToolEvent {
@@ -52,11 +64,12 @@ export type ToolOutcome =
       error: { code: string; message: string; retryable: boolean; next_action: string };
     };
 
-interface HeldPreview {
+export interface HeldPreview {
   confirmationId: string;
   previewId: string;
   totalInr: number;
   expiresAt: string;
+  cartVersion: number | null;
 }
 
 export class GenieMcpSession {
@@ -66,7 +79,9 @@ export class GenieMcpSession {
     private readonly client: Client,
     private readonly tools: ModelTool[],
     private readonly opts: GenieMcpOptions,
-  ) {}
+  ) {
+    this.#held = opts.held ?? null;
+  }
 
   static async open(opts: GenieMcpOptions): Promise<GenieMcpSession> {
     const client = new Client({ name: 'twiggy-genie', version: '0.3.0' });
@@ -99,8 +114,39 @@ export class GenieMcpSession {
   /** The preview awaiting the user's approval, without its confirmation id. */
   pendingApproval(): Omit<HeldPreview, 'confirmationId'> | null {
     if (!this.#held) return null;
-    const { previewId, totalInr, expiresAt } = this.#held;
-    return { previewId, totalInr, expiresAt };
+    const { previewId, totalInr, expiresAt, cartVersion } = this.#held;
+    return { previewId, totalInr, expiresAt, cartVersion };
+  }
+
+  /** Trusted code only: the held preview including its confirmation id, for the vault. */
+  heldPreview(): HeldPreview | null {
+    return this.#held;
+  }
+
+  /**
+   * Trusted code only (the orchestrator, after a deterministic human approval): runs any tool,
+   * including acknowledgement flags, cart replacement and cancellation. Never wired to the model.
+   */
+  async callTrusted(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<ToolOutcome> {
+    if (name === 'place_order') {
+      return {
+        ok: false,
+        error: {
+          code: 'TOOL_NOT_AVAILABLE',
+          message: 'Orders are placed only through placeApproved().',
+          retryable: false,
+          next_action: 'Use placeApproved().',
+        },
+      };
+    }
+    const outcome = await this.#call(name, args, signal);
+    if (outcome.ok && name === 'preview_order') return { ok: true, data: this.#hold(outcome.data) };
+    if (outcome.ok && name === 'add_to_cart') this.#held = null;
+    return outcome;
   }
 
   /** Runs a tool on the model's behalf. place_order is refused here, before any request. */
@@ -109,7 +155,11 @@ export class GenieMcpSession {
     args: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<ToolOutcome> {
-    if (MODEL_HIDDEN_TOOLS.has(name) || !this.tools.some((t) => t.name === name)) {
+    if (
+      MODEL_HIDDEN_TOOLS.has(name) ||
+      MODEL_CONFIRM_TOOLS.has(name) ||
+      !this.tools.some((t) => t.name === name)
+    ) {
       return {
         ok: false,
         error: {
@@ -119,11 +169,13 @@ export class GenieMcpSession {
           next_action:
             name === 'place_order'
               ? 'Show the preview to the user; the app places the order after they approve it.'
-              : 'Use one of the listed tools.',
+              : MODEL_CONFIRM_TOOLS.has(name)
+                ? 'The app asks the user to confirm this action.'
+                : 'Use one of the listed tools.',
         },
       };
     }
-    const outcome = await this.#call(name, args, signal);
+    const outcome = await this.#call(name, stripTrustedArgs(name, args), signal);
     if (outcome.ok && name === 'preview_order') return { ok: true, data: this.#hold(outcome.data) };
     // Any cart change invalidates a held preview on the server; forget it here too.
     if (outcome.ok && name === 'add_to_cart') this.#held = null;
@@ -173,6 +225,7 @@ export class GenieMcpSession {
       previewId: randomUUID(),
       totalInr: Number(data['total_inr'] ?? 0),
       expiresAt: typeof data['expires_at'] === 'string' ? data['expires_at'] : '',
+      cartVersion: typeof data['cart_version'] === 'number' ? data['cart_version'] : null,
     };
     return { ...data, confirmation_id: WITHHELD };
   }
@@ -213,6 +266,16 @@ export class GenieMcpSession {
     });
     return outcome;
   }
+}
+
+/** Removes arguments that only trusted code may set (see TRUSTED_ONLY_ARGS). */
+export function stripTrustedArgs(
+  name: string,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  const banned = TRUSTED_ONLY_ARGS[name];
+  if (!banned) return args;
+  return Object.fromEntries(Object.entries(args).filter(([k]) => !banned.includes(k)));
 }
 
 function parseError(content: unknown): Extract<ToolOutcome, { ok: false }>['error'] {

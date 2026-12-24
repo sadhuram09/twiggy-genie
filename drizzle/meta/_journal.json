@@ -36,6 +36,13 @@
       "when": 1798094241571,
       "tag": "0004_mcp_tool_audit",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798106436570,
+      "tag": "0005_genie_conversations",
+      "breakpoints": true
     }
   ]
 }

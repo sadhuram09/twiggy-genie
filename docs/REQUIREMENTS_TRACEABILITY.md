@@ -87,7 +87,20 @@ G3 (SSE) moved to M5. The tracking DTO and the append-only events are ready.
 | W.1 | Walkthrough: confirmation id in code; ask vs. act; an eval failure | `docs/walkthrough/*` | Rehearsal | M7 |
 | BX | Voice, Hinglish, group link, time- or weather-aware | Agent doc §9 | Bonus evals | BX |
 
-**Gaps:** none in the mandatory rows.
+**M4 status (2026-12-24):**
+
+| Row | Implementation | Evidence |
+|---|---|---|
+| M4.1 | `GenieAgent` → `GenieMcpSession` over HTTP `/mcp`, Genie-kind token per turn | `genie-agent.db.test.ts` (mock model); `tool_audit` rows with `token_kind=genie`; `pnpm smoke:genie` |
+| M4.2 | Recent items + live cart in trusted context; `mode:set`, `replaces_dish_id`; confirmed `replace_cart` | Multi-turn and restaurant-switch tests |
+| M4.3 | `prePolicy` / `classifyOutcome` (A–F), `clarification` event | Unit tests; real-LLM check pending |
+| M4.4 | Vault-held confirmation id; deterministic approval; approve endpoint | 12 approval-boundary integration tests |
+| M5.3 | One-at-a-time challenges, trusted acknowledgement, fresh preview, final confirmation | 3 additional-approval tests |
+| M5.4 | Raw descriptions never projected; model text never approves; separate channels | Injection tests (8 restaurants, fake approvals) |
+| G1 | Typed SSE events incl. tool trace | SSE contract test over real HTTP |
+| G2 | Not implemented (optional) | n/a |
+
+**Gaps:** none in the mandatory rows. Real-LLM evidence for M4.1–M4.3 is pending a provider key.
 
 **Residual risks** (documented, not gaps):
 - External clients can skip human consent (security §4.5).

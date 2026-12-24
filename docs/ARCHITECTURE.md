@@ -187,25 +187,28 @@ sequenceDiagram
 
 ## 7. Genie and checkout sequence
 
+As implemented in M4 (details in `docs/M4_GENIE_AGENT.md`):
+
 ```mermaid
 sequenceDiagram
-  participant U as User (browser)
-  participant API as /api/chat
-  participant L as LLM
+  participant U as User (browser / CLI)
+  participant G as GenieAgent (/api/genie/…)
+  participant L as LLM (AI SDK, Gemini)
   participant M as /mcp (Genie token)
   participant K as Core / DB
-  U->>API: "spicy veg under 300 in 30 min"
-  API->>L: system + history + tools (no place_order)
-  L->>M: search_restaurants{spice_min:4,max_price_inr:299,max_eta_minutes:30}
-  M->>K: policy-filtered search
-  L->>M: add_to_cart{dish_id}
-  L->>M: preview_order{max_total_inr:299}
-  M->>K: lock cart, re-check, issue cnf (hash stored)
-  API-->>U: stream text + trace + PreviewCard (confirmation id kept server-side)
-  U->>API: POST /api/genie/approve (button) or "yes" (deterministic classifier)
-  API->>M: place_order{confirmation_id from pending_approval}
-  M->>K: tx: verify binding → order + events, consume cnf, clear cart
-  API-->>U: Order placed card → /orders/:id (SSE tracking)
+  U->>G: POST …/messages "veg biryani under 300"
+  G->>G: lock conversation; limit ₹300 from user words; prePolicy
+  G->>M: view_cart (trusted, for context)
+  G->>L: instructions + state + last 16 messages + 7 tools (no place_order, no ack flags)
+  L->>G: search_restaurants / add_to_cart / preview_order
+  G->>M: same calls (limit enforced, trusted-only args stripped)
+  M->>K: policy-checked operations; preview issues cnf (hash stored)
+  G->>G: hold cnf in vault (user+conversation+action); model sees "withheld"
+  G-->>U: SSE: text, tool trace, cart-updated, preview {action_id}, done
+  U->>G: later message "yes" (deterministic classifier) or POST …/actions/:id
+  G->>M: place_order{cnf from vault} (trusted path, no LLM call)
+  M->>K: tx: verify binding → order, consume cnf, clear cart
+  G-->>U: order-placed (simulated)
 ```
 
 ## 8. Trust boundaries

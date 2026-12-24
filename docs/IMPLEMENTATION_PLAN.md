@@ -121,7 +121,9 @@
 
 ## M4: Genie agent
 
-**Tasks**
+**Status (2026-12-24): implemented, awaiting approval.** Owner decision: Gemini primary, Groq fallback (replaces the Claude spike in task 1). Orchestration, persistence, approval state machine, additional approvals, streaming contract, CLI and evaluation runner are done and tested with a mock model (`docs/M4_GENIE_AGENT.md`). **Open:** live Gemini verification and the 10-scenario real-LLM run (need the owner's API key); free staging deployment (needs the owner's Render and Neon accounts); preference memory (G2, optional) not started.
+
+**Tasks (original plan)**
 1. **M4.0 spike (≤ 1 h):** AI SDK 7 + `claude-sonnet-5-6` + `@ai-sdk/mcp` loopback, with 3-step tool use and streaming to `useChat`. If thinking replay or schema conversion fails, switch to `@anthropic-ai/sdk` with a manual loop (the fallback named in D21 and the agent doc §1).
 2. System prompt.
 3. Tool wrapper: strip `acknowledge_*`, hide `place_order`, emit trace parts.

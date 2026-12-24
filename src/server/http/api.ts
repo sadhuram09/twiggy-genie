@@ -21,6 +21,10 @@ import { CancelInputSchema } from '../commerce/orders.js';
 import type { ProfileService } from '../commerce/profile.js';
 import { AddressInputSchema, ProfilePatchSchema } from '../commerce/profile.js';
 import { SearchInputSchema } from '../domain/search.js';
+import type { GenieAgent } from '../genie/agent.js';
+import type { ConversationStore } from '../genie/store.js';
+import type { GenieEvent } from '../../shared/genie-events.js';
+import { streamSSE } from 'hono/streaming';
 import { errorBody } from './errors.js';
 
 /**
@@ -35,6 +39,14 @@ export interface ApiServices {
   carts: CartService;
   checkout: CheckoutService;
   orders: OrderService;
+  /** Genie (M4); absent when the server runs without it. */
+  genie?: { agent: GenieAgent; store: ConversationStore; status: GenieStatus };
+}
+
+export interface GenieStatus {
+  configured: boolean;
+  provider: string | null;
+  model: string | null;
 }
 
 export interface ApiOptions {
@@ -103,6 +115,9 @@ async function readJson(
     throw new DomainError('VALIDATION_ERROR', 'The request body is not valid JSON');
   }
 }
+
+const GenieMessageSchema = z.object({ message: z.string().min(1).max(2_000) }).strict();
+const GenieDecisionSchema = z.object({ decision: z.enum(['approve', 'decline']) }).strict();
 
 function parse<S extends z.ZodType>(schema: S, raw: unknown): z.output<S> {
   const r = schema.safeParse(raw);
@@ -256,6 +271,7 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
     '/checkout/*',
     '/orders',
     '/orders/*',
+    '/genie/*',
   ]) {
     api.use(p, authenticate);
   }
@@ -429,6 +445,94 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
   api.post('/orders/:id/cancel', async (c) => {
     const { reason } = parse(CancelInputSchema, await readJson(c, { optional: true }));
     return c.json(await services.orders.cancel(uid(c), c.req.param('id'), reason));
+  });
+
+  // ─── Genie (M4) ───────────────────────────────────────────────────────────────────────
+  // Session (browser) or MCP-kind tokens only: Genie's own short-lived tokens are for /mcp.
+
+  const genie = services.genie;
+  const requireGenie = (c: Context<Env>) => {
+    if (!genie) throw new DomainError('GENIE_UNAVAILABLE', 'Genie is not enabled on this server');
+    if (c.get('auth').kind === 'genie') {
+      throw new DomainError('FORBIDDEN', 'Genie tokens cannot call the Genie chat API');
+    }
+    return genie;
+  };
+
+  api.get('/genie/status', (c) => c.json(requireGenie(c).status));
+
+  api.post('/genie/conversations', async (c) => {
+    const g = requireGenie(c);
+    return c.json({ conversation: await g.store.create(uid(c)) }, 201);
+  });
+
+  api.get('/genie/conversations', async (c) => {
+    const g = requireGenie(c);
+    const n = parse(z.coerce.number().int().min(1).max(50).default(20), c.req.query('limit'));
+    return c.json({ conversations: await g.store.list(uid(c), n) });
+  });
+
+  api.get('/genie/conversations/:id', async (c) => {
+    const g = requireGenie(c);
+    const { summary, state } = await g.store.get(uid(c), c.req.param('id'));
+    const messages = await g.store.history(uid(c), c.req.param('id'));
+    return c.json({
+      conversation: summary,
+      state: {
+        phase: state.phase,
+        limit_inr: state.limit_inr,
+        last_order_id: state.last_order_id,
+        // Pending action handle and amounts only; never a confirmation id.
+        pending: state.pending
+          ? {
+              action_id: state.pending.id,
+              kind: state.pending.kind,
+              total_inr: 'total_inr' in state.pending ? state.pending.total_inr : null,
+            }
+          : null,
+      },
+      messages,
+    });
+  });
+
+  api.post('/genie/conversations/:id/messages', async (c) => {
+    const g = requireGenie(c);
+    const { message } = parse(GenieMessageSchema, await readJson(c));
+    const userId = uid(c);
+    limit(c, limits.genieTurnsPerUser, userId);
+    const id = c.req.param('id');
+    await g.store.get(userId, id); // 404 before the stream starts
+    return streamSSE(c, async (stream) => {
+      const ac = new AbortController();
+      stream.onAbort(() => ac.abort());
+      // Writes are chained so events keep their order and the stream ends after the last one.
+      let chain: Promise<void> = Promise.resolve();
+      const send = (e: GenieEvent) => {
+        chain = chain
+          .then(() => stream.writeSSE({ event: e.type, data: JSON.stringify(e) }))
+          .catch(() => undefined);
+      };
+      try {
+        await g.agent.sendMessage(userId, id, message, send, ac.signal);
+      } catch (error) {
+        const code = error instanceof DomainError ? error.reason : 'INTERNAL_ERROR';
+        const msg = error instanceof DomainError ? error.message : 'Genie hit an unexpected error';
+        send({ type: 'error', code, message: msg, recoverable: code !== 'INTERNAL_ERROR' });
+      }
+      await chain;
+    });
+  });
+
+  api.post('/genie/conversations/:id/actions/:actionId', async (c) => {
+    const g = requireGenie(c);
+    const { decision } = parse(GenieDecisionSchema, await readJson(c));
+    const userId = uid(c);
+    limit(c, limits.genieTurnsPerUser, userId);
+    const events: GenieEvent[] = [];
+    await g.agent.resolveAction(userId, c.req.param('id'), c.req.param('actionId'), decision, (e) =>
+      events.push(e),
+    );
+    return c.json({ events });
   });
 
   return api;

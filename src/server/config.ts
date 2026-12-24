@@ -43,6 +43,26 @@ const EnvSchema = z
       )
       .pipe(z.array(z.url({ protocol: /^(https?|chrome-extension|moz-extension)$/ })).max(20)),
     MCP_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(30_000),
+    /**
+     * Genie (M4). The provider is chosen from GENIE_PROVIDER, else from whichever API key is set
+     * (GOOGLE_GENERATIVE_AI_API_KEY, then GROQ_API_KEY). Keys are read by the provider SDK from
+     * the environment and are never copied into this object.
+     */
+    GENIE_PROVIDER: z.enum(['google', 'groq', 'none']).optional(),
+    /** Concurrent scrypt derivations (≈128 MiB each). Use 1 on a 512 MB instance. */
+    AUTH_HASH_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
+    GENIE_MODEL: z
+      .string()
+      .regex(/^[A-Za-z0-9._:/-]{1,100}$/)
+      .optional(),
+    /** MCP endpoint Genie connects to; defaults to this server's own loopback /mcp. */
+    GENIE_MCP_URL: z.url({ protocol: /^https?$/ }).optional(),
+    GENIE_MAX_STEPS: z.coerce.number().int().min(1).max(12).default(6),
+    GENIE_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(128).max(8_192).default(1_024),
+    GENIE_TURN_TIMEOUT_MS: z.coerce.number().int().min(5_000).max(120_000).default(45_000),
+    /** Per-user Genie turns per hour (each turn may make several model calls). */
+    GENIE_TURNS_PER_HOUR: z.coerce.number().int().min(1).max(1_000).default(60),
+    GENIE_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(30),
   })
   .transform((env) => ({
     ...env,

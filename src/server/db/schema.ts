@@ -629,3 +629,70 @@ export const toolAudit = pgTable(
     ),
   ],
 );
+
+/**
+ * Genie conversations (M4). `state` is the trusted, structured conversation state: phase of the
+ * approval state machine, the user's stated spending limit, pending actions and recent dish
+ * references. It never contains confirmation ids (those live only in process memory).
+ * `busy_until` is a turn lock so two messages in one conversation never run concurrently.
+ */
+export const genieConversations = pgTable(
+  'genie_conversations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    title: text('title'),
+    state: jsonb('state').notNull(),
+    stateVersion: integer('state_version').notNull().default(0),
+    busyUntil: timestamp('busy_until', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    index('genie_conversations_user_updated_idx').on(t.userId, t.updatedAt),
+    check(
+      'genie_conversations_title_len',
+      sql`${t.title} is null or char_length(${t.title}) <= 120`,
+    ),
+    check('genie_conversations_state_version', sql`${t.stateVersion} >= 0`),
+  ],
+);
+
+/**
+ * Model-visible conversation history: user and assistant text only. Tool calls and tool results
+ * are not stored (the agent re-reads live state through MCP every turn), so injected catalogue
+ * text never accumulates in history. Usage columns are set on assistant rows.
+ */
+export const genieMessages = pgTable(
+  'genie_messages',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    conversationId: uuid('conversation_id')
+      .notNull()
+      .references(() => genieConversations.id, { onDelete: 'cascade' }),
+    seq: integer('seq').notNull(),
+    role: text('role').notNull(),
+    content: text('content').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    policy: text('policy'),
+    model: text('model'),
+    inputTokens: integer('input_tokens'),
+    outputTokens: integer('output_tokens'),
+    toolCalls: integer('tool_calls'),
+    providerMs: integer('provider_ms'),
+    totalMs: integer('total_ms'),
+  },
+  (t) => [
+    unique('genie_messages_conversation_seq').on(t.conversationId, t.seq),
+    check('genie_messages_role', sql`${t.role} in ('user', 'assistant')`),
+    check('genie_messages_content_len', sql`char_length(${t.content}) <= 8000`),
+    check('genie_messages_seq', sql`${t.seq} >= 1`),
+    check('genie_messages_policy', sql`${t.policy} is null or ${t.policy} ~ '^[A-F]$'`),
+    check(
+      'genie_messages_usage_nonneg',
+      sql`coalesce(${t.inputTokens}, 0) >= 0 and coalesce(${t.outputTokens}, 0) >= 0 and coalesce(${t.toolCalls}, 0) >= 0 and coalesce(${t.providerMs}, 0) >= 0 and coalesce(${t.totalMs}, 0) >= 0`,
+    ),
+  ],
+);

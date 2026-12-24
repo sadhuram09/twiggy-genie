@@ -20,4 +20,6 @@
 
 ## Entries
 
-*(none yet: no evaluation suite has run. M1 engineering failures and their fixes, such as the description-leak-by-spread bug and the vacuous NULL check, are recorded in `docs/M1_DATA_AND_SAFETY.md` §14. They are not eval failures.)*
+*(none yet: no real-LLM evaluation has run. M4's runner exists (`pnpm genie:eval`), but no provider key was available on 2026-12-24.)*
+
+Engineering failures found by tests are recorded with their milestone, not here: M1 §14 (description leak by spread, vacuous NULL check) and M4 §15 (parallel duplicate `add_to_cart` executed twice → in-flight dedupe → quantity 1). They are not eval failures.

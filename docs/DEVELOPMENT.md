@@ -132,3 +132,27 @@ pnpm scan:secrets                                                    # secretlin
 | `MCP_TIMEOUT_MS` | `30000` | Upper bound for one `/mcp` request (1000–120000) |
 
 The scrypt cost (N=2^17) makes each password test take about a second; the password test group has a 60 s timeout. The transport, auth, tools, errors, security review, client setup and test inventory are in `docs/M3_MCP_SERVER.md`.
+
+## Genie agent (M4)
+
+```bash
+echo 'GOOGLE_GENERATIVE_AI_API_KEY=<personal AI Studio key>' >> .env   # git-ignored
+pnpm dev
+pnpm genie:chat                                      # CLI against GENIE_BASE (default http://127.0.0.1:3000)
+GENIE_BASE=http://127.0.0.1:3000 pnpm genie:eval     # 10 real-LLM scenarios, max 30 turns
+BASE_URL=http://127.0.0.1:3000 pnpm smoke:genie      # no LLM needed
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `GOOGLE_GENERATIVE_AI_API_KEY` | unset | Gemini key (primary provider). Read only by `@ai-sdk/google`; never logged |
+| `GROQ_API_KEY` | unset | Groq key (fallback; also set `GENIE_MODEL`) |
+| `GENIE_PROVIDER` | auto | `google`, `groq` or `none`; auto picks the first key present |
+| `GENIE_MODEL` | `gemini-3.8-flash` (google) | Model id |
+| `GENIE_MCP_URL` | `http://127.0.0.1:$PORT/mcp` | MCP endpoint Genie connects to |
+| `GENIE_MAX_STEPS` / `GENIE_MAX_OUTPUT_TOKENS` / `GENIE_TURN_TIMEOUT_MS` | 6 / 1024 / 45000 | Per-turn bounds |
+| `GENIE_TURNS_PER_HOUR` | 60 | Per-user turn rate limit |
+| `GENIE_RETENTION_DAYS` | 30 | Conversation retention |
+| `AUTH_HASH_CONCURRENCY` | 2 | Concurrent scrypt derivations (≈128 MiB each); 1 on 512 MB hosts |
+
+Genie tests use a scripted `MockLanguageModelV4` (`tests/helpers/mock-llm.ts`) against the real `/mcp` and PostgreSQL; they never call a provider. Real-model runs are only `pnpm genie:eval` and `pnpm genie:chat`.

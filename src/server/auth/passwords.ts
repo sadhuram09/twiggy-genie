@@ -8,18 +8,27 @@ import { randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
  * (N = 2^15) still verify and are upgraded on the next successful login (`needsRehash`).
  * Comparison is constant-time.
  *
- * At most MAX_CONCURRENT derivations run at once: each needs 128 MiB, and an unbounded burst
+ * At most `maxConcurrent` derivations run at once: each needs 128 MiB, and an unbounded burst
  * of logins could exhaust a small instance's memory. Excess calls wait their turn.
  */
 export const SCRYPT_PARAMS = { N: 2 ** 17, r: 8, p: 1, keyLen: 32, saltLen: 16 } as const;
 const MAX_N = 2 ** 17;
 const MAXMEM = 128 * MAX_N * 8 + 16 * 1024 * 1024;
-const MAX_CONCURRENT = 2;
+let maxConcurrent = 2;
+
+/**
+ * Peak password-hashing memory is about 128 MiB × this value. Set from AUTH_HASH_CONCURRENCY at
+ * startup; 1 suits a 512 MB free-tier instance (logins then queue briefly instead of failing).
+ */
+export function setHashConcurrency(n: number): void {
+  if (!Number.isInteger(n) || n < 1 || n > 8) throw new RangeError('hash concurrency must be 1–8');
+  maxConcurrent = n;
+}
 
 let running = 0;
 const waiting: (() => void)[] = [];
 async function gated<T>(work: () => Promise<T>): Promise<T> {
-  if (running >= MAX_CONCURRENT) await new Promise<void>((resolve) => waiting.push(resolve));
+  if (running >= maxConcurrent) await new Promise<void>((resolve) => waiting.push(resolve));
   running++;
   try {
     return await work();

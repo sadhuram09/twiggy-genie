@@ -108,3 +108,27 @@ export function createMcpRoute(opts: McpRouteOptions): Hono<{ Variables: { reque
 
   return app;
 }
+
+/**
+ * /mcp while the database or catalogue is unavailable: a JSON-RPC error with 503 and
+ * Retry-After, so clients see a temporary outage rather than a missing endpoint (404).
+ */
+export function createUnavailableMcpRoute(): Hono<{ Variables: { requestId: string } }> {
+  const app = new Hono<{ Variables: { requestId: string } }>();
+  app.all('*', (c) => {
+    c.header('Cache-Control', 'no-store');
+    c.header('Retry-After', '30');
+    return c.json(
+      {
+        jsonrpc: '2.0',
+        error: {
+          code: -32000,
+          message: 'The MCP service is temporarily unavailable; retry shortly',
+        },
+        id: null,
+      },
+      503,
+    );
+  });
+  return app;
+}

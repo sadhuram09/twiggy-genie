@@ -1,0 +1,1208 @@
+import { randomUUID } from 'node:crypto';
+
+import type { ModelMessage, ToolSet } from 'ai';
+import { hasToolCall, isStepCount, jsonSchema, streamText, tool } from 'ai';
+
+import type { GenieEvent, PolicyCategory, UsageView } from '../../shared/genie-events.js';
+import { GenieEvent as GenieEventSchema } from '../../shared/genie-events.js';
+import { DomainError } from '../commerce/errors.js';
+import type { Logger } from '../logger.js';
+import type { PendingKind } from './approval.js';
+import { classifyReply, extractSpendingLimit } from './approval.js';
+import type { GenieMcpOptions, ModelTool, ToolOutcome } from './mcp-client.js';
+import { GenieMcpSession, TRUSTED_ONLY_ARGS } from './mcp-client.js';
+import { classifyOutcome, prePolicy } from './policy.js';
+import { SYSTEM_PROMPT, turnContext } from './prompt.js';
+import type { GenieProvider } from './provider.js';
+import { estimateCostUsd } from './provider.js';
+import type { GenieState, PendingAction, RecentItem } from './state.js';
+import type { ConversationStore, LockedConversation } from './store.js';
+import { MAX_MESSAGE_CHARS } from './store.js';
+import type { ConfirmationVault } from './vault.js';
+import {
+  TOOL_LABELS,
+  cartVersionOf,
+  cartView,
+  previewView,
+  recentItems,
+  searchCount,
+  summarize,
+} from './views.js';
+
+/**
+ * Genie orchestration (M4). One call = one user turn:
+ *
+ *   user text ──► pending action? ──approve──► trusted action (place / acknowledge / cancel /
+ *        │                        ──decline──► clear it          replace cart) via MCP
+ *        │                        ──other────► invalidate it, continue below
+ *        ▼
+ *   LLM (AI SDK streamText) with 7 restricted MCP tools ──► MCP /mcp over HTTP
+ *        ▼
+ *   trusted post-processing: held preview → pending final_order (confirmation id in vault);
+ *   approval challenges → pending approvals; cancel / cart replacement → pending confirmation
+ *
+ * The model never sees place_order, confirmation ids, acknowledgement flags or replace_cart,
+ * and nothing it outputs can approve anything: approval is decided by deterministic code from
+ * the user's own later message or the authenticated approve endpoint.
+ */
+
+export interface GenieLimits {
+  maxSteps: number;
+  maxOutputTokens: number;
+  turnTimeoutMs: number;
+  /** Model tool calls per turn (all steps together). */
+  maxToolCalls: number;
+  /** Stored messages sent to the model as context. */
+  contextMessages: number;
+  mcpTimeoutMs: number;
+}
+
+export const DEFAULT_LIMITS: GenieLimits = {
+  maxSteps: 6,
+  maxOutputTokens: 1_024,
+  turnTimeoutMs: 45_000,
+  maxToolCalls: 10,
+  contextMessages: 16,
+  mcpTimeoutMs: 20_000,
+};
+
+export interface GenieDeps {
+  store: ConversationStore;
+  vault: ConfirmationVault;
+  /** The MCP endpoint (a function when it is only known after the server starts listening). */
+  mcpUrl: string | (() => string);
+  /** Issues a short-lived Genie-kind token for the user (and a way to revoke it after the turn). */
+  issueToken: (userId: string) => Promise<{ token: string; tokenId: string }>;
+  revokeToken: (userId: string, tokenId: string) => Promise<void>;
+  /** null when no LLM provider is configured: trusted actions still work, chat does not. */
+  provider: GenieProvider | null;
+  limits: GenieLimits;
+  logger: Logger;
+  clock?: () => Date;
+  openSession?: (opts: GenieMcpOptions) => Promise<GenieMcpSession>;
+}
+
+export type Emit = (event: GenieEvent) => void;
+
+const READ_ONLY = new Set(['search_restaurants', 'get_menu', 'view_cart', 'track_order']);
+const SAFETY_CODES = new Set([
+  'DIET_CONFLICT',
+  'ALLERGEN_CONFLICT',
+  'ALLERGEN_UNVERIFIABLE',
+  'BUDGET_EXCEEDED',
+  'SPENDING_LIMIT_LOCKED',
+  'OUT_OF_DELIVERY_AREA',
+]);
+const UNCERTAIN = new Set(['TIMEOUT', 'MCP_UNAVAILABLE']);
+const PLACED_CLAIM =
+  /\b(order (has been|was|is) (placed|confirmed)|i('ve| have) (placed|ordered)|placed your order|your order is on (its|the) way)\b/i;
+
+const PENDING_KIND: Record<PendingAction['kind'], PendingKind> = {
+  final_order: 'final_order',
+  approvals: 'approvals',
+  cancel_order: 'cancel_order',
+  replace_cart: 'replace_cart',
+};
+
+interface TurnCtx {
+  conv: LockedConversation;
+  state: GenieState;
+  session: GenieMcpSession;
+  emit: Emit;
+  toolCalls: number;
+  toolMs: number;
+  mutated: boolean;
+  safetyRejection: boolean;
+  emptySearch: boolean;
+  searchResults: number;
+  /** Mutations started this turn, keyed by tool+args (duplicate-call protection, incl. parallel). */
+  done: Map<string, Promise<unknown>>;
+  preview: { data: Record<string, unknown> } | null;
+  approvals: { data: Record<string, unknown>; maxTotal: number | null } | null;
+  pending: PendingAction | null;
+  recent: RecentItem[];
+}
+
+export class GenieAgent {
+  readonly #clock: () => Date;
+  readonly #open: (opts: GenieMcpOptions) => Promise<GenieMcpSession>;
+
+  constructor(private readonly deps: GenieDeps) {
+    this.#clock = deps.clock ?? (() => new Date());
+    this.#open = deps.openSession ?? ((o) => GenieMcpSession.open(o));
+  }
+
+  get configured(): boolean {
+    return this.deps.provider !== null;
+  }
+
+  /** Handles one user message. Emits events as they happen; always ends with `done`. */
+  async sendMessage(
+    userId: string,
+    conversationId: string,
+    text: string,
+    emit: Emit,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const message = text.trim();
+    if (message.length === 0 || message.length > MAX_MESSAGE_CHARS) {
+      throw new DomainError(
+        'VALIDATION_ERROR',
+        `Message must be 1–${MAX_MESSAGE_CHARS} characters`,
+      );
+    }
+    const conv = await this.deps.store.lock(
+      userId,
+      conversationId,
+      this.deps.limits.turnTimeoutMs + 15_000,
+    );
+    const started = performance.now();
+    const turnId = randomUUID();
+    const safeEmit = guard(emit);
+    try {
+      safeEmit({ type: 'turn-start', turn_id: turnId, conversation_id: conversationId });
+      await this.deps.store.appendUser(conv, message);
+      const state: GenieState = structuredClone(conv.state);
+      const stated = extractSpendingLimit(message);
+      if (stated !== null) state.limit_inr = stated;
+
+      await this.#withSession(userId, conversationId, async (session) => {
+        // 1. A pending consequential action is resolved deterministically, never by the LLM.
+        if (state.pending) {
+          const reply = classifyReply(message, PENDING_KIND[state.pending.kind]);
+          if (reply === 'approve') {
+            const { text: out, policy } = await this.#execute(
+              conv,
+              state,
+              state.pending,
+              session,
+              safeEmit,
+            );
+            await this.#finish(conv, state, out, policy, null, turnId, safeEmit, started);
+            return;
+          }
+          if (reply === 'decline') {
+            const out = this.#decline(userId, conversationId, state, safeEmit);
+            await this.#finish(conv, state, out, 'A', null, turnId, safeEmit, started);
+            return;
+          }
+          // Anything else (a change, a condition, a question) leaves nothing approved.
+          this.#invalidatePending(userId, conversationId, state, safeEmit);
+        }
+        // 2. Normal LLM turn.
+        if (!this.deps.provider) {
+          safeEmit({
+            type: 'error',
+            code: 'GENIE_UNAVAILABLE',
+            message: 'The Genie language model is not configured on this server.',
+            recoverable: false,
+          });
+          await this.#finish(
+            conv,
+            state,
+            'Genie is not available right now: no language model is configured. You can still use the Twiggy app or the MCP tools directly.',
+            'A',
+            null,
+            turnId,
+            safeEmit,
+            started,
+          );
+          return;
+        }
+        await this.#llmTurn(conv, state, message, session, safeEmit, turnId, started, signal);
+      });
+    } finally {
+      await this.deps.store.release(userId, conversationId).catch(() => undefined);
+    }
+  }
+
+  /** The approve / decline buttons: same trusted path as a typed "yes" / "no". */
+  async resolveAction(
+    userId: string,
+    conversationId: string,
+    actionId: string,
+    decision: 'approve' | 'decline',
+    emit: Emit,
+  ): Promise<void> {
+    const conv = await this.deps.store.lock(userId, conversationId, 30_000);
+    const started = performance.now();
+    const turnId = randomUUID();
+    const safeEmit = guard(emit);
+    try {
+      const state: GenieState = structuredClone(conv.state);
+      const pending = state.pending;
+      if (!pending || pending.id !== actionId) {
+        throw new DomainError(
+          'NO_PENDING_ACTION',
+          'Nothing is waiting for this approval (it may have been completed, replaced or expired)',
+        );
+      }
+      safeEmit({ type: 'turn-start', turn_id: turnId, conversation_id: conversationId });
+      await this.deps.store.appendUser(
+        conv,
+        decision === 'approve' ? '(Approved on screen)' : '(Declined on screen)',
+      );
+      await this.#withSession(userId, conversationId, async (session) => {
+        if (decision === 'approve') {
+          const { text, policy } = await this.#execute(conv, state, pending, session, safeEmit);
+          await this.#finish(conv, state, text, policy, null, turnId, safeEmit, started);
+        } else {
+          const text = this.#decline(userId, conversationId, state, safeEmit);
+          await this.#finish(conv, state, text, 'A', null, turnId, safeEmit, started);
+        }
+      });
+    } finally {
+      await this.deps.store.release(userId, conversationId).catch(() => undefined);
+    }
+  }
+
+  // ─── LLM turn ─────────────────────────────────────────────────────────────────────────
+
+  async #llmTurn(
+    conv: LockedConversation,
+    state: GenieState,
+    message: string,
+    session: GenieMcpSession,
+    emit: Emit,
+    turnId: string,
+    started: number,
+    clientSignal?: AbortSignal,
+  ): Promise<void> {
+    const provider = this.deps.provider;
+    if (!provider) return;
+    const ctx: TurnCtx = {
+      conv,
+      state,
+      session,
+      emit,
+      toolCalls: 0,
+      toolMs: 0,
+      mutated: false,
+      safetyRejection: false,
+      emptySearch: false,
+      searchResults: 0,
+      done: new Map(),
+      preview: null,
+      approvals: null,
+      pending: null,
+      recent: [],
+    };
+
+    // Live cart for context (trusted read; not a model tool call).
+    let cartSummary: string | null = null;
+    let cartLines = 0;
+    const cart = await session.callTrusted('view_cart', {});
+    if (cart.ok) {
+      const view = cartView(cart.data);
+      if (view) {
+        emit({ type: 'cart-updated', cart: view });
+        cartLines = view.lines.length;
+        state.cart_version = cartVersionOf(cart.data);
+        cartSummary =
+          view.lines.length === 0
+            ? 'empty'
+            : `${view.restaurant?.name ?? ''} (${view.restaurant?.id ?? ''}): ${view.lines
+                .map((l) => `${l.quantity}× ${l.name} [${l.dish_id}] ₹${l.line_total_inr}`)
+                .join(', ')}; subtotal ₹${view.subtotal_inr}`;
+      }
+    }
+
+    const pre = prePolicy({ message, cartLines, hasRecentItems: state.recent.length > 0 });
+    const history = await this.deps.store.context(conv.id, this.deps.limits.contextMessages);
+    const messages: ModelMessage[] = history.map((m) =>
+      m.role === 'user'
+        ? { role: 'user', content: m.content }
+        : { role: 'assistant', content: m.content },
+    );
+
+    const timeout = AbortSignal.timeout(this.deps.limits.turnTimeoutMs);
+    const abortSignal = clientSignal ? AbortSignal.any([clientSignal, timeout]) : timeout;
+    const llmStarted = performance.now();
+    let text = '';
+    let inputTokens: number | null = null;
+    let outputTokens: number | null = null;
+    let failure: { code: string; message: string } | null = null;
+
+    try {
+      const result = streamText({
+        model: provider.model,
+        instructions: SYSTEM_PROMPT + turnContext(state, cartSummary, pre.hint),
+        messages,
+        tools: this.#tools(ctx),
+        stopWhen: [isStepCount(this.deps.limits.maxSteps), hasToolCall('preview_order')],
+        maxOutputTokens: this.deps.limits.maxOutputTokens,
+        maxRetries: 1,
+        temperature: 0.2,
+        abortSignal,
+      });
+      for await (const part of result.fullStream) {
+        if (part.type === 'text-delta') {
+          text += part.text;
+          emit({ type: 'text-delta', text: part.text });
+        } else if (part.type === 'error') {
+          failure = { code: 'PROVIDER_ERROR', message: 'The language model returned an error.' };
+          this.deps.logger.warn('genie provider error', { error: describe(part.error) });
+        } else if (part.type === 'abort') {
+          failure = timeout.aborted
+            ? { code: 'TIMEOUT', message: 'Genie took too long to answer.' }
+            : { code: 'CANCELLED', message: 'The request was stopped.' };
+        } else if (part.type === 'finish') {
+          inputTokens = part.totalUsage.inputTokens ?? null;
+          outputTokens = part.totalUsage.outputTokens ?? null;
+        }
+      }
+    } catch (error) {
+      failure = abortSignal.aborted
+        ? timeout.aborted
+          ? { code: 'TIMEOUT', message: 'Genie took too long to answer.' }
+          : { code: 'CANCELLED', message: 'The request was stopped.' }
+        : { code: 'PROVIDER_ERROR', message: 'The language model could not be reached.' };
+      this.deps.logger.warn('genie provider failure', { error: describe(error) });
+    }
+    const llmMs = Math.round(performance.now() - llmStarted);
+
+    // Trusted post-processing: create the pending action the user must approve.
+    let suffix = '';
+    if (ctx.preview && session.heldPreview()) {
+      suffix = this.#offerFinal(conv, state, ctx.preview.data, session, emit);
+    } else if (ctx.approvals) {
+      suffix = this.#offerApprovals(conv, state, ctx.approvals.data, ctx.approvals.maxTotal, emit);
+    } else if (ctx.pending) {
+      state.pending = ctx.pending;
+      emit({
+        type: 'confirmation-required',
+        action_id: ctx.pending.id,
+        kind: ctx.pending.kind === 'cancel_order' ? 'cancel_order' : 'replace_cart',
+        message: pendingQuestion(ctx.pending),
+      });
+      suffix = `\n\n${pendingQuestion(ctx.pending)}`;
+    } else if (ctx.mutated && state.phase !== 'order_placed') {
+      state.phase = 'browsing';
+    }
+    if (ctx.recent.length > 0) state.recent = dedupeRecent([...ctx.recent, ...state.recent]);
+
+    // The model's words never stand in for a trusted placement result.
+    if (PLACED_CLAIM.test(text)) {
+      suffix +=
+        '\n\n(Note: nothing has been ordered in this message. Orders are placed only after you confirm the preview.)';
+    }
+    if (failure) {
+      emit({ type: 'error', code: failure.code, message: failure.message, recoverable: true });
+      if (text.trim().length === 0) {
+        text = `${failure.message} Your cart is unchanged unless a step above says otherwise; please try again.`;
+        emit({ type: 'text-delta', text });
+      }
+    } else if (text.trim().length === 0 && suffix.length === 0) {
+      text = 'Sorry, I could not produce an answer. Please rephrase or try again.';
+      emit({ type: 'text-delta', text });
+    }
+    if (suffix) emit({ type: 'text-delta', text: suffix });
+
+    const trimmed = text.trim();
+    const lastLine = trimmed.split('\n').pop() ?? '';
+    state.clarification =
+      !ctx.mutated && /\?\s*$/.test(trimmed) && lastLine.length <= 400 ? lastLine : null;
+    if (state.clarification) emit({ type: 'clarification', question: state.clarification });
+    const policy = classifyOutcome({
+      pre: pre.category,
+      previewShown: state.pending?.kind === 'final_order' || state.pending?.kind === 'approvals',
+      approvalShown: state.pending?.kind === 'approvals',
+      safetyRejection: ctx.safetyRejection,
+      emptySearch: ctx.emptySearch,
+      searchResults: ctx.searchResults,
+      finalText: trimmed,
+      mutated: ctx.mutated,
+    });
+    const usage: UsageView = {
+      provider: provider.provider,
+      model: provider.modelId,
+      input_tokens: inputTokens,
+      output_tokens: outputTokens,
+      tool_calls: ctx.toolCalls,
+      provider_ms: Math.max(0, llmMs - Math.round(ctx.toolMs)),
+      total_ms: Math.round(performance.now() - started),
+      estimated_cost_usd: estimateCostUsd(
+        provider.modelId,
+        inputTokens,
+        outputTokens,
+        this.#clock(),
+      ),
+    };
+    await this.#finish(conv, state, text + suffix, policy, usage, turnId, emit, started);
+  }
+
+  /** The model's tool set: 7 MCP tools with trusted-only arguments removed from the schemas. */
+  #tools(ctx: TurnCtx): ToolSet {
+    const out: ToolSet = {};
+    for (const def of ctx.session.modelTools()) {
+      out[def.name] = tool({
+        description: def.description,
+        inputSchema: jsonSchema<Record<string, unknown>>(modelSchema(def)),
+        execute: async (input, { abortSignal }) => this.#runTool(ctx, def.name, input, abortSignal),
+      });
+    }
+    return out;
+  }
+
+  async #runTool(
+    ctx: TurnCtx,
+    name: string,
+    input: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const callId = randomUUID();
+    const label = TOOL_LABELS[name] ?? name;
+    if (ctx.toolCalls >= this.deps.limits.maxToolCalls) {
+      return toolError(
+        'TOOL_BUDGET_EXCEEDED',
+        'Too many tool calls this turn.',
+        'Answer the user with what you have.',
+      );
+    }
+    ctx.toolCalls++;
+    ctx.emit({ type: 'tool-started', call_id: callId, tool: name, label });
+    const started = performance.now();
+    const args = this.#enforce(ctx, name, { ...(input ?? {}) });
+
+    // Consequential: the user must confirm a cancellation; nothing is sent to MCP now.
+    if (name === 'cancel_order') {
+      const orderId = typeof args['order_id'] === 'string' ? args['order_id'] : '';
+      if (!/^ord_[A-Za-z0-9_-]{16,40}$/.test(orderId)) {
+        ctx.emit({
+          type: 'tool-failed',
+          call_id: callId,
+          tool: name,
+          label,
+          code: 'VALIDATION_ERROR',
+          message: 'Unknown order id',
+        });
+        return toolError(
+          'VALIDATION_ERROR',
+          'order_id must be an order id from track_order.',
+          'Call track_order first.',
+        );
+      }
+      ctx.pending = {
+        kind: 'cancel_order',
+        id: randomUUID(),
+        created_seq: ctx.conv.nextSeq,
+        order_id: orderId,
+        reason: typeof args['reason'] === 'string' ? args['reason'].slice(0, 200) : null,
+      };
+      ctx.emit({
+        type: 'tool-completed',
+        call_id: callId,
+        tool: name,
+        label,
+        duration_ms: 0,
+        summary: 'Waiting for the user to confirm',
+      });
+      return {
+        status: 'confirmation_required',
+        message:
+          'Nothing was cancelled yet. The app now asks the user to confirm the cancellation (reply yes to cancel, no to keep the order). Tell the user that.',
+      };
+    }
+
+    const key = `${name}:${JSON.stringify(args)}`;
+    const earlier = READ_ONLY.has(name) ? undefined : ctx.done.get(key);
+    if (earlier) {
+      const result = await earlier;
+      ctx.emit({
+        type: 'tool-completed',
+        call_id: callId,
+        tool: name,
+        label,
+        duration_ms: 0,
+        summary: 'Already done this turn',
+      });
+      return {
+        note: 'This exact change was already requested in this turn; it was not repeated.',
+        result,
+      };
+    }
+
+    let release: (v: unknown) => void = () => undefined;
+    if (!READ_ONLY.has(name)) {
+      // Registered before the call so a parallel identical call waits instead of repeating it.
+      ctx.done.set(key, new Promise((resolve) => (release = resolve)));
+    }
+    let outcome: ToolOutcome;
+    try {
+      outcome = await ctx.session.callModelTool(name, args, signal);
+    } catch (error) {
+      release(null);
+      throw error;
+    }
+    release(outcome.ok ? outcome.data : { error: outcome.error });
+    if (
+      !outcome.ok &&
+      READ_ONLY.has(name) &&
+      UNCERTAIN.has(outcome.error.code) &&
+      !signal?.aborted
+    ) {
+      outcome = await ctx.session.callModelTool(name, args, signal); // reads are safe to retry once
+    }
+    const ms = performance.now() - started;
+    ctx.toolMs += ms;
+
+    if (!outcome.ok) return this.#toolFailed(ctx, name, args, outcome, callId, label);
+
+    const data = outcome.data;
+    ctx.emit({
+      type: 'tool-completed',
+      call_id: callId,
+      tool: name,
+      label,
+      duration_ms: Math.round(ms),
+      summary: summarize(name, data),
+    });
+    switch (name) {
+      case 'search_restaurants': {
+        const n = searchCount(data);
+        ctx.searchResults += n;
+        if (n === 0) ctx.emptySearch = true;
+        ctx.recent.push(...recentItems(name, data));
+        break;
+      }
+      case 'get_menu':
+        ctx.recent.push(...recentItems(name, data));
+        break;
+      case 'add_to_cart':
+      case 'view_cart': {
+        const view = cartView(data);
+        if (view) ctx.emit({ type: 'cart-updated', cart: view });
+        ctx.state.cart_version = cartVersionOf(data);
+        if (name === 'add_to_cart') {
+          ctx.mutated = true;
+          ctx.preview = null; // a cart change invalidates a preview from earlier in this turn
+          ctx.approvals = null;
+        }
+        break;
+      }
+      case 'preview_order': {
+        if (data['status'] === 'ready') {
+          ctx.preview = { data };
+          ctx.approvals = null;
+          return {
+            ...data,
+            instructions:
+              'The app now shows this exact preview to the user with a Confirm button. Summarise the total and ETA in one or two sentences and ask them to confirm; do not call more tools.',
+          };
+        }
+        ctx.preview = null;
+        ctx.approvals = {
+          data,
+          maxTotal: typeof args['max_total_inr'] === 'number' ? args['max_total_inr'] : null,
+        };
+        return {
+          ...data,
+          instructions:
+            'The app now shows each required approval to the user, one at a time. Explain the reason briefly and wait; you cannot approve it and must not call preview_order again this turn.',
+        };
+      }
+      case 'track_order':
+        if (typeof data['order_id'] === 'string') ctx.state.last_order_id = data['order_id'];
+        if (typeof data['order_id'] === 'string' && typeof data['status'] === 'string') {
+          ctx.emit({ type: 'order-updated', order_id: data['order_id'], status: data['status'] });
+        }
+        break;
+    }
+    return data;
+  }
+
+  async #toolFailed(
+    ctx: TurnCtx,
+    name: string,
+    args: Record<string, unknown>,
+    outcome: Extract<ToolOutcome, { ok: false }>,
+    callId: string,
+    label: string,
+  ): Promise<unknown> {
+    const { error } = outcome;
+    // Switching restaurants: never clear the cart on the model's say-so; ask the user.
+    if (name === 'add_to_cart' && error.code === 'CART_RESTAURANT_CONFLICT') {
+      const dishId = typeof args['dish_id'] === 'string' ? args['dish_id'] : '';
+      const qty =
+        typeof args['quantity'] === 'number' && args['quantity'] > 0 ? args['quantity'] : 1;
+      if (/^D[0-9]{4}$/.test(dishId)) {
+        const current = await ctx.session.callTrusted('view_cart', {});
+        const currentName =
+          current.ok && cartView(current.data)?.restaurant?.name
+            ? (cartView(current.data)?.restaurant?.name ?? 'another restaurant')
+            : 'another restaurant';
+        ctx.pending = {
+          kind: 'replace_cart',
+          id: randomUUID(),
+          created_seq: ctx.conv.nextSeq,
+          dish_id: dishId,
+          quantity: Math.min(qty, 20),
+          current_restaurant: currentName.slice(0, 120),
+        };
+        ctx.emit({
+          type: 'tool-completed',
+          call_id: callId,
+          tool: name,
+          label,
+          duration_ms: 0,
+          summary: 'Needs the user to confirm replacing the cart',
+        });
+        return {
+          status: 'confirmation_required',
+          message: `Nothing changed yet. The cart holds items from ${currentName}; the app asks the user whether to replace the cart with this dish. Tell the user that and wait.`,
+        };
+      }
+    }
+    ctx.emit({
+      type: 'tool-failed',
+      call_id: callId,
+      tool: name,
+      label,
+      code: error.code,
+      message: error.message.slice(0, 300),
+    });
+    if (SAFETY_CODES.has(error.code)) ctx.safetyRejection = true;
+    // A mutation with an unknown outcome is never retried blindly: report the real state.
+    if (!READ_ONLY.has(name) && UNCERTAIN.has(error.code)) {
+      const cart = await ctx.session.callTrusted('view_cart', {});
+      if (cart.ok) {
+        const view = cartView(cart.data);
+        if (view) ctx.emit({ type: 'cart-updated', cart: view });
+      }
+      return {
+        error: {
+          ...error,
+          next_action:
+            'The outcome is uncertain. The current cart is attached; tell the user and do not repeat the change automatically.',
+        },
+        current_cart: cart.ok ? cart.data : null,
+      };
+    }
+    return { error };
+  }
+
+  /** Code-enforced limits on model arguments (the server enforces them again). */
+  #enforce(ctx: TurnCtx, name: string, args: Record<string, unknown>): Record<string, unknown> {
+    for (const k of TRUSTED_ONLY_ARGS[name] ?? []) delete args[k];
+    const limit = ctx.state.limit_inr;
+    if (limit !== null) {
+      if (name === 'search_restaurants') {
+        const asked = typeof args['max_price_inr'] === 'number' ? args['max_price_inr'] : limit;
+        args['max_price_inr'] = Math.min(asked, limit);
+      }
+      if (name === 'preview_order') {
+        const asked = typeof args['max_total_inr'] === 'number' ? args['max_total_inr'] : limit;
+        args['max_total_inr'] = Math.min(asked, limit);
+      }
+    }
+    return args;
+  }
+
+  // ─── Pending actions ──────────────────────────────────────────────────────────────────
+
+  #offerFinal(
+    conv: LockedConversation,
+    state: GenieState,
+    data: Record<string, unknown>,
+    session: GenieMcpSession,
+    emit: Emit,
+  ): string {
+    const held = session.heldPreview();
+    if (!held) return '';
+    const id = randomUUID();
+    const expiresAtMs = Date.parse(held.expiresAt);
+    this.deps.vault.put({
+      userId: conv.userId,
+      conversationId: conv.id,
+      actionId: id,
+      held,
+      expiresAtMs: Number.isFinite(expiresAtMs) ? expiresAtMs : this.#clock().getTime() + 600_000,
+    });
+    const view = previewView(data);
+    state.pending = {
+      kind: 'final_order',
+      id,
+      created_seq: conv.nextSeq,
+      total_inr: view.total_inr,
+      expires_at: held.expiresAt,
+      cart_version: held.cartVersion,
+    };
+    state.phase = 'awaiting_final_confirmation';
+    emit({ type: 'preview', action_id: id, preview: view });
+    emit({ type: 'state', phase: state.phase });
+    return `\n\nOrder total ₹${view.total_inr} from ${view.restaurant.name}, estimated delivery in about ${view.eta_minutes} minutes (simulated delivery). Reply "yes" or press Confirm to place it; anything else keeps it unplaced.`;
+  }
+
+  #offerApprovals(
+    conv: LockedConversation,
+    state: GenieState,
+    data: Record<string, unknown>,
+    maxTotal: number | null,
+    emit: Emit,
+  ): string {
+    const required = Array.isArray(data['required_approvals'])
+      ? (data['required_approvals'] as { code: string; message: string; acknowledged: boolean }[])
+      : [];
+    const remaining = required
+      .filter(
+        (r) =>
+          !r.acknowledged &&
+          (r.code === 'over_default_budget' || r.code === 'high_value_over_2000'),
+      )
+      .map((r) => ({
+        code: r.code as 'over_default_budget' | 'high_value_over_2000',
+        message: String(r.message).slice(0, 300),
+      }));
+    const first = remaining[0];
+    if (!first) return '';
+    const total = typeof data['total_inr'] === 'number' ? data['total_inr'] : 0;
+    const pending: PendingAction = {
+      kind: 'approvals',
+      id: randomUUID(),
+      created_seq: conv.nextSeq,
+      total_inr: total,
+      remaining,
+      approved: [],
+      max_total_inr: maxTotal,
+    };
+    state.pending = pending;
+    state.phase = 'additional_approval_required';
+    emit({
+      type: 'approval-required',
+      action_id: pending.id,
+      challenge: first,
+      total_inr: total,
+      remaining: remaining.length,
+    });
+    emit({ type: 'state', phase: state.phase });
+    return `\n\nApproval needed (${remaining.length === 1 ? 'one step' : `${remaining.length} steps`}): ${first.message} Order total ₹${total}. Reply "yes" or press Approve to continue; anything else stops here.`;
+  }
+
+  /** Runs the approved action with trusted code. */
+  async #execute(
+    conv: LockedConversation,
+    state: GenieState,
+    pending: PendingAction,
+    session: GenieMcpSession,
+    emit: Emit,
+  ): Promise<{ text: string; policy: PolicyCategory }> {
+    state.pending = null;
+    state.clarification = null;
+    switch (pending.kind) {
+      case 'final_order':
+        return { text: await this.#place(conv, state, pending, session, emit), policy: 'F' };
+      case 'approvals':
+        return { text: await this.#acknowledge(conv, state, pending, session, emit), policy: 'F' };
+      case 'cancel_order': {
+        const callId = randomUUID();
+        emit({
+          type: 'tool-started',
+          call_id: callId,
+          tool: 'cancel_order',
+          label: TOOL_LABELS['cancel_order'] ?? '',
+        });
+        const r = await session.callTrusted('cancel_order', {
+          order_id: pending.order_id,
+          ...(pending.reason ? { reason: pending.reason } : {}),
+        });
+        if (!r.ok) {
+          emit({
+            type: 'tool-failed',
+            call_id: callId,
+            tool: 'cancel_order',
+            label: 'Cancelling',
+            code: r.error.code,
+            message: r.error.message.slice(0, 300),
+          });
+          return {
+            text:
+              r.error.code === 'CANCEL_NOT_ALLOWED'
+                ? `I couldn't cancel order ${pending.order_id}: ${r.error.message}`
+                : `The cancellation did not go through (${r.error.code}). Ask me to track the order to see its current status.`,
+            policy: 'D',
+          };
+        }
+        const orderRec = (r.data['order'] ?? {}) as Record<string, unknown>;
+        const status = strOr(orderRec['status'], strOr(r.data['status'], 'CANCELLED'));
+        emit({
+          type: 'tool-completed',
+          call_id: callId,
+          tool: 'cancel_order',
+          label: 'Cancelling',
+          duration_ms: 0,
+          summary: `Status ${status}`,
+        });
+        emit({ type: 'order-updated', order_id: pending.order_id, status });
+        state.phase = 'cancelled_or_failed';
+        emit({ type: 'state', phase: state.phase });
+        return {
+          text: `Order ${pending.order_id} is cancelled (simulated order; nothing was charged).`,
+          policy: 'A',
+        };
+      }
+      case 'replace_cart': {
+        const callId = randomUUID();
+        emit({
+          type: 'tool-started',
+          call_id: callId,
+          tool: 'add_to_cart',
+          label: TOOL_LABELS['add_to_cart'] ?? '',
+        });
+        const r = await session.callTrusted('add_to_cart', {
+          dish_id: pending.dish_id,
+          quantity: pending.quantity,
+          mode: 'add',
+          replace_cart: true,
+        });
+        if (!r.ok) {
+          emit({
+            type: 'tool-failed',
+            call_id: callId,
+            tool: 'add_to_cart',
+            label: 'Updating the cart',
+            code: r.error.code,
+            message: r.error.message.slice(0, 300),
+          });
+          return { text: `I couldn't replace the cart: ${r.error.message}`, policy: 'D' };
+        }
+        emit({
+          type: 'tool-completed',
+          call_id: callId,
+          tool: 'add_to_cart',
+          label: 'Updating the cart',
+          duration_ms: 0,
+          summary: summarize('add_to_cart', r.data),
+        });
+        const view = cartView(r.data);
+        if (view) emit({ type: 'cart-updated', cart: view });
+        state.cart_version = cartVersionOf(r.data);
+        state.phase = 'browsing';
+        emit({ type: 'state', phase: state.phase });
+        const line = view?.lines.find((l) => l.dish_id === pending.dish_id);
+        return {
+          text: `Done: the cart now has ${line ? `${line.quantity}× ${line.name}` : pending.dish_id} from ${view?.restaurant?.name ?? 'the new restaurant'} (the previous items were removed). Subtotal ₹${view?.subtotal_inr ?? 0}.`,
+          policy: 'A',
+        };
+      }
+    }
+  }
+
+  async #place(
+    conv: LockedConversation,
+    state: GenieState,
+    pending: Extract<PendingAction, { kind: 'final_order' }>,
+    session: GenieMcpSession,
+    emit: Emit,
+  ): Promise<string> {
+    const entry = this.deps.vault.take(conv.userId, conv.id, pending.id);
+    if (!entry) {
+      state.phase = 'preview_invalidated';
+      emit({ type: 'state', phase: state.phase });
+      emit({
+        type: 'error',
+        code: 'PREVIEW_EXPIRED',
+        message: 'That preview is no longer valid.',
+        recoverable: true,
+      });
+      return 'That order preview has expired or is no longer valid, so nothing was ordered. Say "checkout" and I will prepare a fresh preview.';
+    }
+    state.phase = 'placing_order';
+    emit({ type: 'state', phase: state.phase });
+    const callId = randomUUID();
+    emit({
+      type: 'tool-started',
+      call_id: callId,
+      tool: 'place_order',
+      label: 'Placing the order',
+    });
+    let r = await session.placeApproved(entry.held.previewId);
+    if (!r.ok && UNCERTAIN.has(r.error.code)) {
+      // place_order is idempotent per confirmation id: a retry returns the same order.
+      r = await session.placeApproved(entry.held.previewId);
+    }
+    if (!r.ok) {
+      emit({
+        type: 'tool-failed',
+        call_id: callId,
+        tool: 'place_order',
+        label: 'Placing the order',
+        code: r.error.code,
+        message: r.error.message.slice(0, 300),
+      });
+      const stale = [
+        'PREVIEW_STALE',
+        'CONFIRMATION_EXPIRED',
+        'CONFIRMATION_NOT_FOUND',
+        'NO_APPROVED_PREVIEW',
+      ].includes(r.error.code);
+      state.phase = stale ? 'preview_invalidated' : 'cancelled_or_failed';
+      emit({ type: 'state', phase: state.phase });
+      return stale
+        ? 'Nothing was ordered: the cart, profile or address changed after the preview (or it expired). Say "checkout" for a fresh preview.'
+        : `Nothing was ordered: ${r.error.message}`;
+    }
+    const order = (r.data['order'] ?? {}) as Record<string, unknown>;
+    const orderId = strOr(order['order_id'], '');
+    const total = Number(order['total_inr'] ?? pending.total_inr);
+    const eta = typeof order['eta_minutes'] === 'number' ? order['eta_minutes'] : null;
+    emit({
+      type: 'tool-completed',
+      call_id: callId,
+      tool: 'place_order',
+      label: 'Placing the order',
+      duration_ms: 0,
+      summary: `Order ${orderId}`,
+    });
+    emit({
+      type: 'order-placed',
+      order: {
+        order_id: orderId,
+        status: strOr(order['status'], 'PLACED'),
+        total_inr: total,
+        eta_minutes: eta,
+        simulated: true,
+        replayed: r.data['replayed'] === true,
+      },
+    });
+    state.phase = 'order_placed';
+    state.last_order_id = orderId;
+    state.cart_version = null;
+    emit({ type: 'state', phase: state.phase });
+    return `Order placed: ${orderId}, total ₹${total}${eta !== null ? `, estimated delivery in about ${eta} minutes` : ''}. This is a simulated order; you can ask me to track it.`;
+  }
+
+  async #acknowledge(
+    conv: LockedConversation,
+    state: GenieState,
+    pending: Extract<PendingAction, { kind: 'approvals' }>,
+    session: GenieMcpSession,
+    emit: Emit,
+  ): Promise<string> {
+    const [current, ...rest] = pending.remaining;
+    if (!current) return 'Nothing is waiting for approval.';
+    const approved = [...pending.approved, current.code];
+    if (rest.length > 0) {
+      const next = rest[0];
+      if (!next) return '';
+      const p: PendingAction = {
+        ...pending,
+        id: randomUUID(),
+        remaining: rest,
+        approved,
+        created_seq: conv.nextSeq,
+      };
+      state.pending = p;
+      state.phase = 'additional_approval_required';
+      emit({
+        type: 'approval-required',
+        action_id: p.id,
+        challenge: next,
+        total_inr: pending.total_inr,
+        remaining: rest.length,
+      });
+      emit({ type: 'state', phase: state.phase });
+      return `Thanks, noted. One more approval is needed: ${next.message} Order total ₹${pending.total_inr}. Reply "yes" or press Approve to continue.`;
+    }
+    const callId = randomUUID();
+    emit({
+      type: 'tool-started',
+      call_id: callId,
+      tool: 'preview_order',
+      label: 'Pricing the order',
+    });
+    const r = await session.callTrusted('preview_order', {
+      ...(pending.max_total_inr !== null ? { max_total_inr: pending.max_total_inr } : {}),
+      acknowledge_over_budget: approved.includes('over_default_budget'),
+      acknowledge_high_value: approved.includes('high_value_over_2000'),
+    });
+    if (!r.ok) {
+      emit({
+        type: 'tool-failed',
+        call_id: callId,
+        tool: 'preview_order',
+        label: 'Pricing the order',
+        code: r.error.code,
+        message: r.error.message.slice(0, 300),
+      });
+      state.phase = 'preview_invalidated';
+      emit({ type: 'state', phase: state.phase });
+      return `I couldn't prepare the order after your approval: ${r.error.message}`;
+    }
+    emit({
+      type: 'tool-completed',
+      call_id: callId,
+      tool: 'preview_order',
+      label: 'Pricing the order',
+      duration_ms: 0,
+      summary: summarize('preview_order', r.data),
+    });
+    if (r.data['status'] !== 'ready') {
+      // The cart or total changed meanwhile: present the new challenges from scratch.
+      return `The order changed, so it needs approval again.${this.#offerApprovals(conv, state, r.data, pending.max_total_inr, emit)}`;
+    }
+    return `Approved.${this.#offerFinal(conv, state, r.data, session, emit)}`;
+  }
+
+  #decline(userId: string, conversationId: string, state: GenieState, emit: Emit): string {
+    const pending = state.pending;
+    state.pending = null;
+    this.deps.vault.drop(userId, conversationId);
+    if (!pending) return 'Okay.';
+    switch (pending.kind) {
+      case 'final_order':
+      case 'approvals':
+        state.phase = 'cart_ready';
+        emit({ type: 'state', phase: state.phase });
+        return 'Okay, I have not placed the order. Your cart is unchanged; tell me what to change, or say "checkout" when you are ready.';
+      case 'cancel_order':
+        return `Okay, order ${pending.order_id} stays as it is.`;
+      case 'replace_cart':
+        return `Okay, I kept your current cart from ${pending.current_restaurant}.`;
+    }
+  }
+
+  #invalidatePending(userId: string, conversationId: string, state: GenieState, emit: Emit): void {
+    const pending = state.pending;
+    if (!pending) return;
+    state.pending = null;
+    this.deps.vault.drop(userId, conversationId);
+    if (pending.kind === 'final_order' || pending.kind === 'approvals') {
+      state.phase = 'preview_invalidated';
+      emit({ type: 'state', phase: state.phase });
+    }
+  }
+
+  // ─── Plumbing ─────────────────────────────────────────────────────────────────────────
+
+  async #withSession(
+    userId: string,
+    conversationId: string,
+    fn: (s: GenieMcpSession) => Promise<void>,
+  ): Promise<void> {
+    let issued: { token: string; tokenId: string } | null = null;
+    let session: GenieMcpSession;
+    try {
+      issued = await this.deps.issueToken(userId);
+      session = await this.#open({
+        url: typeof this.deps.mcpUrl === 'function' ? this.deps.mcpUrl() : this.deps.mcpUrl,
+        token: issued.token,
+        timeoutMs: this.deps.limits.mcpTimeoutMs,
+        held: this.deps.vault.heldFor(userId, conversationId),
+      });
+    } catch (error) {
+      this.deps.logger.warn('genie mcp connect failed', { error: describe(error) });
+      if (issued) await this.deps.revokeToken(userId, issued.tokenId).catch(() => undefined);
+      throw new DomainError(
+        'GENIE_UNAVAILABLE',
+        'Genie could not reach the ordering service; please try again',
+      );
+    }
+    try {
+      await fn(session);
+    } finally {
+      await session.close().catch(() => undefined);
+      await this.deps.revokeToken(userId, issued.tokenId).catch(() => undefined);
+    }
+  }
+
+  async #finish(
+    conv: LockedConversation,
+    state: GenieState,
+    text: string,
+    policy: PolicyCategory,
+    usage: UsageView | null,
+    turnId: string,
+    emit: Emit,
+    started: number,
+  ): Promise<void> {
+    await this.deps.store.appendAssistant(conv, text.trim() || '…', {
+      policy,
+      model: usage?.model ?? null,
+      inputTokens: usage?.input_tokens ?? null,
+      outputTokens: usage?.output_tokens ?? null,
+      toolCalls: usage?.tool_calls ?? 0,
+      providerMs: usage?.provider_ms ?? 0,
+      totalMs: Math.round(performance.now() - started),
+    });
+    await this.deps.store.saveState(conv, state);
+    this.deps.logger.info('genie turn', {
+      policy,
+      phase: state.phase,
+      pending: state.pending?.kind ?? null,
+      model: usage?.model ?? null,
+      input_tokens: usage?.input_tokens ?? null,
+      output_tokens: usage?.output_tokens ?? null,
+      tool_calls: usage?.tool_calls ?? 0,
+      provider_ms: usage?.provider_ms ?? 0,
+      total_ms: Math.round(performance.now() - started),
+    });
+    emit({ type: 'done', turn_id: turnId, policy, usage });
+  }
+}
+
+/** JSON schema offered to the model: trusted-only properties removed. */
+export function modelSchema(def: ModelTool): Record<string, unknown> {
+  const banned = TRUSTED_ONLY_ARGS[def.name] ?? [];
+  const schema = structuredClone(def.input_schema);
+  const props = schema['properties'];
+  if (props && typeof props === 'object') {
+    for (const k of banned) delete (props as Record<string, unknown>)[k];
+  }
+  if (Array.isArray(schema['required'])) {
+    schema['required'] = (schema['required'] as string[]).filter((k) => !banned.includes(k));
+  }
+  delete schema['$schema'];
+  return schema;
+}
+
+function pendingQuestion(p: PendingAction): string {
+  switch (p.kind) {
+    case 'cancel_order':
+      return `Do you want me to cancel order ${p.order_id}? Reply "yes" to cancel or "no" to keep it.`;
+    case 'replace_cart':
+      return `Your cart has items from ${p.current_restaurant}. Replace the whole cart with this dish? Reply "yes" to replace or "no" to keep the current cart.`;
+    case 'final_order':
+    case 'approvals':
+      return '';
+  }
+}
+
+function strOr(v: unknown, d: string): string {
+  return typeof v === 'string' ? v : d;
+}
+
+function dedupeRecent(items: RecentItem[]): RecentItem[] {
+  const seen = new Set<string>();
+  const out: RecentItem[] = [];
+  for (const i of items) {
+    if (seen.has(i.dish_id)) continue;
+    seen.add(i.dish_id);
+    out.push(i);
+  }
+  return out.slice(0, 16);
+}
+
+function toolError(code: string, message: string, next: string) {
+  return { error: { code, message, retryable: false, next_action: next } };
+}
+
+/** Every emitted event is validated against the shared contract and scanned for secrets. */
+function guard(emit: Emit): Emit {
+  return (event) => {
+    const parsed = GenieEventSchema.safeParse(event);
+    if (!parsed.success) throw new Error(`invalid genie event ${event.type}`);
+    const json = JSON.stringify(parsed.data);
+    if (/cnf_[A-Za-z0-9_-]{20,}|tg_[A-Za-z0-9_-]{20,}/.test(json)) {
+      throw new Error('refusing to emit a credential-like value');
+    }
+    emit(parsed.data);
+  };
+}
+
+function describe(error: unknown): string {
+  if (error instanceof Error)
+    return `${error.name}: ${error.message}`
+      .slice(0, 300)
+      .replace(/(key|token)=\S+/gi, '$1=[redacted]');
+  return 'unknown error';
+}

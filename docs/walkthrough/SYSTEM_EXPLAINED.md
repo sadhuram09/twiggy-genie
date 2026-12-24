@@ -24,7 +24,7 @@ Twiggy Genie is a food-ordering backend that exposes its commerce actions as 8 a
 
 ## Where Genie fits
 
-Genie is an LLM agent (Vercel AI SDK, Claude Sonnet 5.6) and an *ordinary MCP client* of our own server. It searches, fills the cart and previews. **It cannot place orders.** That tool is hidden from the model. Orders are placed only when the user taps **Approve** or types an unambiguous "yes". Code recognises that "yes", not the model.
+Genie is an LLM agent (Vercel AI SDK; Gemini by owner decision, Groq as fallback) and an *ordinary MCP client* of our own server. It searches, fills the cart and previews. **It cannot place orders.** That tool is hidden from the model. Orders are placed only when the user taps **Approve** or types an unambiguous "yes". Code recognises that "yes", not the model.
 
 ## Why it's safe against injected restaurant text
 
@@ -82,11 +82,13 @@ Details: `docs/M3_MCP_SERVER.md`.
   - any change makes it stale
   - big or over-budget orders need a challenge that can't be acknowledged on the first call
 - Inside Genie, the model never sees the id at all:
-  - our app code keeps it
-  - `place_order` isn't in the model's tool list
-  - only the approve button (M4) can spend it
+  - the preview result is intercepted and the id replaced by "withheld"
+  - the real id sits in an in-memory vault keyed by user + conversation + action, single use, expiring with the id; never in the database, events, logs or the model's context
+  - `place_order`, the acknowledgement flags and `replace_cart` aren't in the model's tool schemas
+  - only trusted code spends the id, after the approve button or a later reply that a deterministic classifier accepts ("yes", "confirm order"; never "yes, but make it two")
+  - after a restart the vault is empty, so the user simply re-previews
 
-  A prompt-injected model therefore cannot place an order.
+  A prompt-injected model therefore cannot place an order, and nothing it writes counts as approval.
 
 ## What we measure
 

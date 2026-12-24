@@ -2,7 +2,13 @@ import type { Hono } from 'hono';
 
 import { serve } from '@hono/node-server';
 
+import type { LanguageModel } from 'ai';
+
 import { createApp } from '../../src/server/app.js';
+import type { GenieLimits } from '../../src/server/genie/agent.js';
+import { DEFAULT_LIMITS, GenieAgent } from '../../src/server/genie/agent.js';
+import { ConversationStore } from '../../src/server/genie/store.js';
+import { ConfirmationVault } from '../../src/server/genie/vault.js';
 import { createMcpRoute } from '../../src/server/mcp/http.js';
 import { createMcpEndpoint } from '../../src/server/mcp/server.js';
 import type { RateLimits } from '../../src/server/auth/rate-limit.js';
@@ -53,6 +59,7 @@ export function generousLimits(): RateLimits {
     tokenCreatePerUser: big(),
     apiPerUser: big(),
     mcpPerToken: big(),
+    genieTurnsPerUser: big(),
   };
 }
 
@@ -68,10 +75,27 @@ export interface Harness {
   close(): Promise<void>;
   /** Re-creates the service graph (e.g. to simulate a process restart). */
   restartServices(): ApiServices;
+  /** Present when created with `genie`: the agent wired to the real /mcp over HTTP. */
+  genie?: GenieHarness;
+}
+
+export interface GenieHarness {
+  agent: GenieAgent;
+  store: ConversationStore;
+  vault: ConfirmationVault;
+  /** Must be called with the listen() URL before a turn runs. */
+  setBaseUrl(url: string): void;
+  /** A fresh agent and empty vault on the same database (simulated process restart). */
+  restart(): void;
 }
 
 export async function createHarness(
-  opts: { limits?: RateLimits; mcpTimeoutMs?: number; mcpAllowedOrigins?: string[] } = {},
+  opts: {
+    limits?: RateLimits;
+    mcpTimeoutMs?: number;
+    mcpAllowedOrigins?: string[];
+    genie?: { model: LanguageModel; modelId?: string; limits?: Partial<GenieLimits> };
+  } = {},
 ): Promise<Harness> {
   await resetTestDatabase();
   await runMigrations(testDatabaseUrl);
@@ -88,6 +112,61 @@ export async function createHarness(
   const logger = createLogger('debug', (line) => logs.push(line));
   const limits = opts.limits ?? generousLimits();
   const mcpHandler = createMcpEndpoint({ api: services, db, logger, clock: clock.now });
+  let genie: GenieHarness | undefined;
+  if (opts.genie) {
+    const g = opts.genie;
+    let baseUrl = '';
+    const store = new ConversationStore(db, clock.now, 30);
+    const build = (vault: ConfirmationVault) =>
+      new GenieAgent({
+        store,
+        vault,
+        mcpUrl: () => {
+          if (!baseUrl) throw new Error('call genie.setBaseUrl(listen().url) first');
+          return `${baseUrl}/mcp`;
+        },
+        issueToken: async (userId) => {
+          const t = await services.auth.issueToken(userId, 'genie');
+          return { token: t.token, tokenId: t.tokenId };
+        },
+        revokeToken: async (userId, tokenId) => {
+          await services.auth.revoke(userId, tokenId);
+        },
+        provider: { provider: 'mock', modelId: g.modelId ?? 'mock-model', model: g.model },
+        limits: { ...DEFAULT_LIMITS, ...g.limits },
+        logger: logger.child({ component: 'genie' }),
+        clock: clock.now,
+      });
+    const vault = new ConfirmationVault(() => clock.now().getTime());
+    const holder: GenieHarness = {
+      agent: build(vault),
+      store,
+      vault,
+      setBaseUrl: (url) => {
+        baseUrl = url;
+      },
+      restart: () => {
+        holder.vault = new ConfirmationVault(() => clock.now().getTime());
+        holder.agent = build(holder.vault);
+        if (apiServices.genie) apiServices.genie.agent = holder.agent;
+      },
+    };
+    genie = holder;
+  }
+  const apiServices: ApiServices = genie
+    ? {
+        ...services,
+        genie: {
+          agent: genie.agent,
+          store: genie.store,
+          status: {
+            configured: true,
+            provider: 'mock',
+            model: opts.genie?.modelId ?? 'mock-model',
+          },
+        },
+      }
+    : services;
   const app = createApp({
     logger,
     db,
@@ -102,7 +181,7 @@ export async function createHarness(
       maxBodyBytes: 64 * 1024,
     }),
     api: {
-      services,
+      services: apiServices,
       options: {
         limits,
         publicOrigin: 'http://localhost',
@@ -136,6 +215,7 @@ export async function createHarness(
       await db.close();
     },
     restartServices: make,
+    ...(genie ? { genie } : {}),
   };
 }
 
