@@ -11,6 +11,8 @@ export default tseslint.config(
       'coverage/**',
       'tmp/**',
       'node_modules/**',
+      // Neon CLI config (loaded by the neon CLI, not part of the TypeScript project).
+      'neon.ts',
       'data/**',
       'research/**',
       '*.config.js',

@@ -23,6 +23,13 @@ export interface Database {
  */
 const LIBPQ_ONLY_PARAMS = ['channel_binding'];
 
+/**
+ * Hosts whose certificates chain to a public CA. postgres.js maps `sslmode=require` to
+ * "encrypt but do not verify", so for these hosts it is upgraded to `verify-full`
+ * (certificate chain and hostname checked).
+ */
+const PUBLIC_CA_HOST = /\.neon\.tech$/i;
+
 export function normalizeDatabaseUrl(databaseUrl: string): string {
   let url: URL;
   try {
@@ -30,8 +37,11 @@ export function normalizeDatabaseUrl(databaseUrl: string): string {
   } catch {
     return databaseUrl;
   }
-  if (!LIBPQ_ONLY_PARAMS.some((p) => url.searchParams.has(p))) return databaseUrl;
+  const upgradeTls =
+    PUBLIC_CA_HOST.test(url.hostname) && url.searchParams.get('sslmode') === 'require';
+  if (!upgradeTls && !LIBPQ_ONLY_PARAMS.some((p) => url.searchParams.has(p))) return databaseUrl;
   for (const p of LIBPQ_ONLY_PARAMS) url.searchParams.delete(p);
+  if (upgradeTls) url.searchParams.set('sslmode', 'verify-full');
   return url.toString();
 }
 

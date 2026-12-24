@@ -34,7 +34,7 @@ Don't set `NODE_ENV=production` as an environment variable. The build would then
 
 | Variable | Value |
 |---|---|
-| `DATABASE_URL` | **Secret.** Neon connection string. The app removes Neon's libpq-only `channel_binding` parameter itself; keep `sslmode=require`. |
+| `DATABASE_URL` | **Secret.** Neon's **direct** connection string, the one `neon env pull` writes as `DATABASE_URL_UNPOOLED`. Keep `sslmode=require`. For `*.neon.tech` hosts the app upgrades it to `verify-full`, so the certificate and hostname are checked; postgres.js treats plain `require` as encrypt-only. The app also removes the libpq-only `channel_binding` parameter. |
 | `PUBLIC_URL` | Not needed on Render: it defaults to `RENDER_EXTERNAL_URL`, the service's real HTTPS origin. Set it only for a custom domain. |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | **Secret.** Free-tier Gemini API key. Without it Genie reports "not configured"; MCP and the shop still work. |
 | `GENIE_MODEL` / `GENIE_FALLBACK_MODEL` | `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` (M4.1 findings) |
@@ -47,7 +47,7 @@ Optional: `MCP_ALLOWED_ORIGINS`, `MCP_TIMEOUT_MS`, and the `GENIE_*` limits in `
 
 ## Owner steps (about 15 minutes, personal accounts only)
 
-1. **Neon.** Sign up with a personal account, Free plan, no card. Create the project in AWS Asia Pacific (Singapore) with PostgreSQL 16 (the version CI tests). Copy the **direct** connection string: turn *Connection pooling* off, so the host has no `-pooler`. The migration lock needs a session connection.
+1. **Neon.** Sign up with a personal account, Free plan, no card. Create the project in AWS Asia Pacific (Singapore). The deployed project runs PostgreSQL 18; CI tests on 18 and local development on 16, and a catalogue comparison of the migrated schemas shows no differences. Copy the **direct** connection string: turn *Connection pooling* off, so the host has no `-pooler`. The migration lock needs a session connection.
 2. **Render.** Sign up with the personal GitHub account `sadhuram09`. Choose *New → Blueprint*, pick `sadhuram09/twiggy-genie` and apply `render.yaml`. Confirm the plan shows **Free**, and don't add a card.
 3. **Secrets.** Enter `DATABASE_URL` and `GOOGLE_GENERATIVE_AI_API_KEY` when the Blueprint asks for them.
 4. **Deploy.** Choose *Manual Deploy → Deploy latest commit* (`autoDeploy` is off). The build log must show the migrate summary and a seed summary with 120 restaurants and 3000 dishes.
