@@ -1,21 +1,41 @@
-# Render Blueprint (reference configuration; nothing is provisioned until a human applies it).
-# See docs/DEPLOYMENT.md. The paid plan below is NOT purchased by this repository.
+# Render Blueprint for the free staging deployment (Render free web service + Neon free
+# PostgreSQL). Nothing is provisioned until a human applies it from their own Render account.
+# See docs/DEPLOYMENT.md for the exact steps, limits and verification checklist.
+#
+# Free-tier constraints that shape this file:
+#  - Free web services have no pre-deploy command, so migrations and the idempotent catalogue
+#    seed run at the end of the build (DATABASE_URL is available at build time).
+#  - Free web services sleep after 15 idle minutes (cold start ~30-60 s). Do NOT add a
+#    keep-alive pinger: it would keep the Neon compute awake and exhaust its monthly hours.
 services:
   - type: web
     name: twiggy-genie
     runtime: node
-    plan: starter
+    plan: free
     autoDeploy: false
-    buildCommand: corepack enable pnpm && pnpm install --frozen-lockfile && pnpm build
+    buildCommand: >-
+      corepack enable pnpm && pnpm install --frozen-lockfile && pnpm dataset:fetch &&
+      pnpm build && pnpm db:migrate && pnpm db:seed
     # NODE_ENV is set here, not as an env var, so the build still installs devDependencies.
     startCommand: NODE_ENV=production node --enable-source-maps dist/server/main.js
     healthCheckPath: /healthz
     envVars:
+      - key: NODE_VERSION
+        value: 24.24.0
       - key: COREPACK_ENABLE_DOWNLOAD_PROMPT
         value: '0'
       - key: LOG_LEVEL
         value: info
+      - key: TRUST_PROXY
+        value: 'true'
+      - key: GENIE_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GENIE_FALLBACK_MODEL
+        value: gemini-3.1-flash-lite
+      # Secrets: entered in the Render dashboard, never committed.
       - key: DATABASE_URL
         sync: false
       - key: PUBLIC_URL
+        sync: false
+      - key: GOOGLE_GENERATIVE_AI_API_KEY
         sync: false

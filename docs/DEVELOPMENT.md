@@ -157,3 +157,20 @@ BASE_URL=http://127.0.0.1:3000 pnpm smoke:genie      # no LLM needed
 | `AUTH_HASH_CONCURRENCY` | 2 | Concurrent scrypt derivations (≈128 MiB each); 1 on 512 MB hosts |
 
 Genie tests use a scripted `MockLanguageModelV4` (`tests/helpers/mock-llm.ts`) against the real `/mcp` and PostgreSQL; they never call a provider. Real-model runs are only `pnpm genie:eval` and `pnpm genie:chat`.
+
+## Web app and browser tests (M5)
+
+`pnpm dev` serves the app through Vite with an API proxy. `pnpm build && pnpm start` serves the production build from one process.
+
+```bash
+# Browser tests: production build + deterministic test model + a migrated, seeded database
+pnpm build
+E2E_DATABASE_URL=postgres://…/twiggy_e2e pnpm test:e2e
+SCREENSHOT_DIR=/private/dir E2E_DATABASE_URL=… pnpm test:e2e screenshots   # real screenshots, not committed
+
+# Real-model browser flow against a server running with a real key (not in CI)
+NODE_ENV=production PORT=3950 DATABASE_URL=… node --env-file=.env dist/server/main.js
+LIVE_BASE_URL=http://127.0.0.1:3950 pnpm test:e2e:live
+```
+
+`scripts/e2e/server.ts` starts the production server code (`src/server/start.ts`) with the rule-based model in `scripts/e2e/model.ts`. It allows 500 registrations per IP per hour for the test run only; the production default stays 20. First run `pnpm exec playwright install chromium`.

@@ -16,7 +16,7 @@ jobs:
   checks:
     name: Typecheck, lint, test, build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16
@@ -113,6 +113,13 @@ jobs:
           BASE_URL=http://127.0.0.1:3003 pnpm -s smoke:genie
           ! grep -E 'tg_[A-Za-z0-9_-]{20,}|cnf_[A-Za-z0-9_-]{20,}|scrypt\$' "$RUNNER_TEMP/mcp-server.log"
           kill $!
+
+      - name: Browser end-to-end tests (Playwright, production build, deterministic test model)
+        env:
+          E2E_DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/twiggy_ci
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm test:e2e
 
   dataset:
     name: Dataset checksum verification

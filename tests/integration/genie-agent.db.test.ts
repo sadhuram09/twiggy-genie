@@ -695,3 +695,144 @@ describe('HTTP API and streaming contract', () => {
     expect(status.body).toEqual({ configured: true, provider: 'mock', model: 'mock-model' });
   });
 });
+
+describe('M5 frontend contracts', () => {
+  it('emits dish cards only from tool results: compatible dishes with catalogue prices', async () => {
+    const { uid, conv } = await user();
+    llm.script(
+      { calls: [{ name: 'get_menu', args: { restaurant_id: R_MAIN, compatible_only: false } }] },
+      { text: 'Here is the menu.' },
+    );
+    const events = await turn(uid, conv, 'show me the test kitchen menu');
+    const started = of(events, 'tool-started').find((e) => e.tool === 'get_menu');
+    expect(started?.args).toMatchObject({ restaurant_id: R_MAIN });
+    const cards = of(events, 'dishes')[0];
+    expect(cards?.source).toBe('get_menu');
+    const prices: Record<string, number> = { [CHEAP]: 150, [OVER_BUDGET]: 600, [HIGH_VALUE]: 2100 };
+    expect(cards?.dishes.length).toBeGreaterThan(0);
+    for (const d of cards?.dishes ?? []) {
+      expect(d.price_inr).toBe(prices[d.dish_id]);
+      expect(d.restaurant.id).toBe(R_MAIN);
+    }
+  });
+
+  it('streams order tracking over SSE for the owner only, with resumable event ids', async () => {
+    const { token } = await user();
+    await call(h, 'POST', '/api/cart/items', {
+      token,
+      body: { dish_id: CHEAP, quantity: 1, mode: 'set' },
+    });
+    const preview = await call(h, 'POST', '/api/checkout/preview', { token, body: {} });
+    const placed = await call(h, 'POST', '/api/orders', {
+      token,
+      body: { confirmation_id: preview.body.confirmation_id },
+    });
+    const orderId = placed.body.order.order_id as string;
+
+    const ac = new AbortController();
+    const res = await fetch(`${base.url}/api/orders/${orderId}/events`, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: ac.signal,
+    });
+    expect(res.headers.get('content-type')).toMatch(/text\/event-stream/);
+    const reader = res.body!.getReader();
+    let text = '';
+    while (!text.includes('\n\n')) text += new TextDecoder().decode((await reader.read()).value);
+    ac.abort();
+    expect(text).toMatch(/^id: 1$/m);
+    expect(text).toMatch(/^event: track$/m);
+    const data = JSON.parse(/^data: (.*)$/m.exec(text)![1]!) as {
+      order_id: string;
+      status: string;
+    };
+    expect(data).toMatchObject({ order_id: orderId, status: 'PLACED' });
+
+    const other = await user();
+    const foreign = await call(h, 'GET', `/api/orders/${orderId}/events`, { token: other.token });
+    expect(foreign.status).toBe(404);
+  });
+
+  it('Review order button: trusted preview without the model, then on-screen approval places once', async () => {
+    const { uid, token, conv } = await user();
+    await call(h, 'POST', '/api/cart/items', {
+      token,
+      body: { dish_id: CHEAP, quantity: 2, mode: 'set' },
+    });
+    const modelCalls = llm.calls.length;
+    const r = await call(h, 'POST', `/api/genie/conversations/${conv}/preview`, {
+      token,
+      body: {},
+    });
+    expect(r.status).toBe(200);
+    const events = r.body.events as GenieEvent[];
+    expect(of(events, 'tool-started')[0]?.tool).toBe('preview_order');
+    const preview = of(events, 'preview')[0];
+    expect(preview?.preview.total_inr).toBeGreaterThanOrEqual(300);
+    expect(JSON.stringify(r.body)).not.toMatch(NO_SECRETS);
+    expect(llm.calls).toHaveLength(modelCalls); // no model call: the button is not a chat message
+    expect(await orders(uid)).toHaveLength(0);
+
+    const placed = await call(
+      h,
+      'POST',
+      `/api/genie/conversations/${conv}/actions/${preview!.action_id}`,
+      { token, body: { decision: 'approve' } },
+    );
+    expect(of(placed.body.events as GenieEvent[], 'order-placed')).toHaveLength(1);
+    expect(await orders(uid)).toHaveLength(1);
+  });
+
+  it('Review order button over budget: separate approval first, then the final preview', async () => {
+    const { uid, token, conv } = await user();
+    await call(h, 'POST', '/api/cart/items', {
+      token,
+      body: { dish_id: OVER_BUDGET, quantity: 1, mode: 'set' },
+    });
+    const r = await call(h, 'POST', `/api/genie/conversations/${conv}/preview`, {
+      token,
+      body: {},
+    });
+    const events = r.body.events as GenieEvent[];
+    const challenge = of(events, 'approval-required')[0];
+    expect(challenge?.challenge.code).toBe('over_default_budget');
+    expect(of(events, 'preview')).toHaveLength(0);
+
+    const step = await call(
+      h,
+      'POST',
+      `/api/genie/conversations/${conv}/actions/${challenge!.action_id}`,
+      { token, body: { decision: 'approve' } },
+    );
+    const final = of(step.body.events as GenieEvent[], 'preview')[0];
+    expect(final).toBeDefined();
+    expect(await orders(uid)).toHaveLength(0); // approving the budget is not approving the order
+    await call(h, 'POST', `/api/genie/conversations/${conv}/actions/${final!.action_id}`, {
+      token,
+      body: { decision: 'approve' },
+    });
+    expect(await orders(uid)).toHaveLength(1);
+  });
+
+  it('a silent model after a refused step gets the server reason, not a generic apology', async () => {
+    const { uid, conv } = await user(); // empty cart: preview is refused (CART_EMPTY)
+    llm.script({ calls: [{ name: 'preview_order', args: {} }] }, { text: '' });
+    const events = await turn(uid, conv, 'show me the order preview');
+    expect(of(events, 'tool-failed')[0]?.code).toBe('CART_EMPTY');
+    const reply = of(events, 'text-delta')
+      .map((e) => e.text)
+      .join('');
+    expect(reply).toMatch(/^That step was refused: /);
+    expect(reply).not.toMatch(/could not produce/);
+    expect(of(events, 'preview')).toHaveLength(0);
+  });
+
+  it('Review order button is owner-only', async () => {
+    const { conv } = await user();
+    const other = await user();
+    const r = await call(h, 'POST', `/api/genie/conversations/${conv}/preview`, {
+      token: other.token,
+      body: {},
+    });
+    expect(r.status).toBe(404);
+  });
+});

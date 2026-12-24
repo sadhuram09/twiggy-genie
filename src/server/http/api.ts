@@ -57,6 +57,8 @@ export interface ApiOptions {
   trustProxy: boolean;
   /** Set the Secure attribute on the session cookie. */
   secureCookies: boolean;
+  /** Server-side tick for the order-tracking stream (default 2000 ms). */
+  trackPollMs?: number;
 }
 
 export const SESSION_COOKIE = 'tg_session';
@@ -442,6 +444,47 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
     c.json(await services.orders.track(uid(c), c.req.param('id'))),
   );
 
+  /**
+   * Live tracking (SSE). Status comes only from the server's persisted lifecycle: each tick
+   * calls the same `track` as GET …/track (which advances and stores due status events).
+   * Event ids are the history length, so a reconnect with Last-Event-ID never repeats one.
+   */
+  api.get('/orders/:id/events', async (c) => {
+    const userId = uid(c);
+    const id = c.req.param('id');
+    const first = await services.orders.track(userId, id); // 404 before the stream starts
+    const sinceHeader = Number(c.req.header('last-event-id') ?? '0');
+    const since = Number.isInteger(sinceHeader) && sinceHeader >= 0 ? sinceHeader : 0;
+    return streamSSE(c, async (stream) => {
+      let closed = false;
+      stream.onAbort(() => {
+        closed = true;
+      });
+      let sent = since;
+      let current = first;
+      const deadline = Date.now() + 30 * 60_000;
+      for (;;) {
+        if (current.status_history.length > sent || sent === 0) {
+          sent = current.status_history.length;
+          await stream.writeSSE({
+            id: String(sent),
+            event: 'track',
+            data: JSON.stringify(current),
+          });
+        }
+        const terminal = current.status === 'DELIVERED' || current.status === 'CANCELLED';
+        if (terminal || closed || Date.now() > deadline) break;
+        await stream.sleep(opts.trackPollMs ?? 2_000);
+        if (closed) break;
+        try {
+          current = await services.orders.track(userId, id);
+        } catch {
+          break; // the client falls back to polling GET …/track
+        }
+      }
+    });
+  });
+
   api.post('/orders/:id/cancel', async (c) => {
     const { reason } = parse(CancelInputSchema, await readJson(c, { optional: true }));
     return c.json(await services.orders.cancel(uid(c), c.req.param('id'), reason));
@@ -521,6 +564,17 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
       }
       await chain;
     });
+  });
+
+  /** Review-order button: trusted preview of the current cart (no model call). */
+  api.post('/genie/conversations/:id/preview', async (c) => {
+    const g = requireGenie(c);
+    await readJson(c, { optional: true });
+    const userId = uid(c);
+    limit(c, limits.genieTurnsPerUser, userId);
+    const events: GenieEvent[] = [];
+    await g.agent.requestPreview(userId, c.req.param('id'), (e) => events.push(e));
+    return c.json({ events });
   });
 
   api.post('/genie/conversations/:id/actions/:actionId', async (c) => {

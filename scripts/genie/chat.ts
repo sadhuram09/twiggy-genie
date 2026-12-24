@@ -70,6 +70,13 @@ function render(e: GenieEvent): void {
         ),
       );
       break;
+    case 'dishes':
+      process.stdout.write(
+        dim(
+          `\n${e.dishes.map((d) => `    ${d.dish_id} ${d.name} ₹${d.price_inr} (${d.restaurant.name})`).join('\n')}\n`,
+        ),
+      );
+      break;
     case 'clarification':
     case 'cart-updated':
     case 'order-updated':

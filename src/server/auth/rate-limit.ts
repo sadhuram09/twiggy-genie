@@ -67,14 +67,14 @@ export interface RateLimits {
  * Defaults. The evaluation endpoint allows 60 users/minute per client IP and 600/minute in
  * total: generous for an organiser's batch run, but it bounds automated account creation.
  */
-export function defaultRateLimits(genieTurnsPerHour = 60): RateLimits {
+export function defaultRateLimits(genieTurnsPerHour = 60, registerPerIpPerHour = 20): RateLimits {
   const MIN = 60_000;
   return {
     evalTokenPerIp: new RateLimiter(60, MIN),
     evalTokenGlobal: new RateLimiter(600, MIN),
     loginPerIp: new RateLimiter(30, MIN),
     loginPerEmail: new RateLimiter(10, 15 * MIN),
-    registerPerIp: new RateLimiter(20, 60 * MIN),
+    registerPerIp: new RateLimiter(registerPerIpPerHour, 60 * MIN),
     tokenCreatePerUser: new RateLimiter(10, 60 * MIN),
     apiPerUser: new RateLimiter(300, MIN),
     mcpPerToken: new RateLimiter(300, MIN),

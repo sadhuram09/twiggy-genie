@@ -27,6 +27,7 @@ import {
   recentItems,
   searchCount,
   summarize,
+  dishCards,
 } from './views.js';
 
 /**
@@ -123,6 +124,8 @@ interface TurnCtx {
   recent: RecentItem[];
   /** Latest cart seen this turn (from tool results), for a truthful summary if the model stops. */
   cart: CartView | null;
+  /** The last tool refusal this turn (server message), for a truthful reply if the model stops. */
+  refusal: { tool: string; message: string } | null;
 }
 
 export class GenieAgent {
@@ -258,6 +261,74 @@ export class GenieAgent {
     }
   }
 
+  /**
+   * "Review order" button: prices the current cart with trusted code (no model call) and opens
+   * the same approval flow as a model-requested preview. The confirmation id stays in the vault;
+   * the browser only gets action handles. Any earlier pending action is superseded.
+   */
+  async requestPreview(userId: string, conversationId: string, emit: Emit): Promise<void> {
+    const conv = await this.deps.store.lock(userId, conversationId, 30_000);
+    const started = performance.now();
+    const turnId = randomUUID();
+    const safeEmit = guard(emit);
+    try {
+      const state: GenieState = structuredClone(conv.state);
+      state.pending = null;
+      state.clarification = null;
+      safeEmit({ type: 'turn-start', turn_id: turnId, conversation_id: conversationId });
+      await this.deps.store.appendUser(conv, '(Review order pressed)');
+      await this.#withSession(userId, conversationId, async (session) => {
+        const callId = randomUUID();
+        const label = TOOL_LABELS['preview_order'] ?? 'Pricing the order';
+        const max = state.limit_inr;
+        safeEmit({ type: 'tool-started', call_id: callId, tool: 'preview_order', label });
+        const t0 = performance.now();
+        const r = await session.callTrusted(
+          'preview_order',
+          max !== null ? { max_total_inr: max } : {},
+        );
+        if (!r.ok) {
+          safeEmit({
+            type: 'tool-failed',
+            call_id: callId,
+            tool: 'preview_order',
+            label,
+            code: r.error.code,
+            message: r.error.message.slice(0, 300),
+          });
+          state.phase = 'cart_ready';
+          const text = `I couldn't prepare a preview: ${r.error.message}`;
+          await this.#finish(conv, state, text, 'D', null, turnId, safeEmit, started);
+          return;
+        }
+        safeEmit({
+          type: 'tool-completed',
+          call_id: callId,
+          tool: 'preview_order',
+          label,
+          duration_ms: Math.round(performance.now() - t0),
+          summary: summarize('preview_order', r.data),
+        });
+        // This path is driven by the app's own button, so the reply points at the card the
+        // app renders from the structured event instead of repeating it in prose.
+        const ready = r.data['status'] === 'ready';
+        const offered = ready
+          ? this.#offerFinal(conv, state, r.data, session, safeEmit)
+          : this.#offerApprovals(conv, state, r.data, max, safeEmit);
+        const text = !offered
+          ? ready
+            ? 'Here is your order preview.'
+            : 'This order needs your approval first.'
+          : ready
+            ? 'Here is your order preview. Check it, then confirm or decline on the card.'
+            : 'This order needs your approval first. Approve or decline it on the card; the final preview comes after.';
+        await this.#finish(conv, state, text, 'F', null, turnId, safeEmit, started);
+      });
+    } finally {
+      await this.deps.store.release(userId, conversationId).catch(() => undefined);
+    }
+  }
+
   // ─── LLM turn ─────────────────────────────────────────────────────────────────────────
 
   async #llmTurn(
@@ -281,6 +352,7 @@ export class GenieAgent {
       toolMs: 0,
       mutated: false,
       cart: null,
+      refusal: null,
       safetyRejection: false,
       emptySearch: false,
       searchResults: 0,
@@ -451,9 +523,11 @@ export class GenieAgent {
     } else if (text.trim().length === 0 && suffix.length === 0) {
       // The model stopped without words (usually the step limit). Say what really happened,
       // from the trusted cart view, instead of a generic apology.
-      text = cartNow
-        ? `${cartNow} Say "check out" when you want to see the final total.`
-        : 'Sorry, I could not produce an answer. Please rephrase or try again.';
+      text = ctx.refusal
+        ? `That step was refused: ${ctx.refusal.message}${cartNow ? ` ${cartNow}` : ''}`
+        : cartNow
+          ? `${cartNow} Say "check out" when you want to see the final total.`
+          : 'Sorry, I could not produce an answer. Please rephrase or try again.';
       emit({ type: 'text-delta', text });
     }
     if (suffix) emit({ type: 'text-delta', text: suffix });
@@ -516,9 +590,9 @@ export class GenieAgent {
       );
     }
     ctx.toolCalls++;
-    ctx.emit({ type: 'tool-started', call_id: callId, tool: name, label });
     const started = performance.now();
     const args = this.#enforce(ctx, name, { ...(input ?? {}) });
+    ctx.emit({ type: 'tool-started', call_id: callId, tool: name, label, args: traceArgs(args) });
 
     // Consequential: the user must confirm a cancellation; nothing is sent to MCP now.
     if (name === 'cancel_order') {
@@ -619,11 +693,16 @@ export class GenieAgent {
         ctx.searchResults += n;
         if (n === 0) ctx.emptySearch = true;
         ctx.recent.push(...recentItems(name, data));
+        const dishes = dishCards(name, data);
+        if (dishes.length) ctx.emit({ type: 'dishes', call_id: callId, source: name, dishes });
         break;
       }
-      case 'get_menu':
+      case 'get_menu': {
         ctx.recent.push(...recentItems(name, data));
+        const dishes = dishCards(name, data);
+        if (dishes.length) ctx.emit({ type: 'dishes', call_id: callId, source: name, dishes });
         break;
+      }
       case 'add_to_cart':
       case 'view_cart': {
         const view = cartView(data);
@@ -721,6 +800,7 @@ export class GenieAgent {
       message: error.message.slice(0, 300),
     });
     if (SAFETY_CODES.has(error.code)) ctx.safetyRejection = true;
+    ctx.refusal = { tool: name, message: error.message.slice(0, 300) };
     // A mutation with an unknown outcome is never retried blindly: report the real state.
     if (!READ_ONLY.has(name) && UNCERTAIN.has(error.code)) {
       const cart = await ctx.session.callTrusted('view_cart', {});
@@ -1268,4 +1348,16 @@ function describe(error: unknown): string {
       .slice(0, 300)
       .replace(/(key|token)=\S+/gi, '$1=[redacted]');
   return 'unknown error';
+}
+
+/** Model arguments for the trace: short scalars only (ids, filters, quantities). */
+function traceArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args).slice(0, 12)) {
+    if (typeof v === 'string')
+      out[k] = v.slice(0, 80).replace(/\b(cnf|tg)_[A-Za-z0-9_-]*/g, '[redacted]');
+    else if (typeof v === 'number' || typeof v === 'boolean' || v === null) out[k] = v;
+    else if (Array.isArray(v)) out[k] = v.filter((x) => typeof x === 'string').slice(0, 8);
+  }
+  return out;
 }

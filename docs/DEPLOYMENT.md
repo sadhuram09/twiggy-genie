@@ -1,80 +1,76 @@
 # Deployment Guide
 
-> **Status:** not deployed. This repository provisions nothing by itself. `render.yaml` is a reference Blueprint that a human must apply. The paid plans named below have **not** been purchased.
+> **Status (M5): not deployed.** Creating the hosting accounts requires the owner's personal Render and Neon sign-in, which this environment does not have. Everything else is prepared: `render.yaml` (free plan), the build/migrate/seed chain and the verification checklist below. Availability through 2027-01-31 is **not claimed** until it has been deployed and observed.
 
-## Target topology (decision D07)
+## Topology (free staging, owner-approved: no paid plans, no card)
 
-| Component | Plan |
+| Component | Service |
 |---|---|
-| App host | One Render **web service** (Node). It serves the SPA, REST API and (later) `/mcp` and Genie from one process. |
-| Database | One **PostgreSQL 16** database, Render Postgres in the same region (or the documented fallback, Neon). |
-| Workers | None: no workers, queues, Redis or cron. The order lifecycle is derived from stored timestamps. |
+| App | One Render **Free** web service. It serves the SPA, REST API, `/mcp` and Genie from one Node process. |
+| Database | One **Neon Free** PostgreSQL project, in a region near the Render service, e.g. AWS Singapore for both. |
+| Workers | None. The order lifecycle is derived from stored timestamps. |
 
-**Always-on requirement:** the deployment must answer hidden tests and stay reachable until **2027-01-31**.
-- Render's free web services spin down when idle, and free Render Postgres expires after 30 days. So judging needs the Starter web service and a paid database (about $7 + $6 per month at R02 prices).
-- **This purchase needs explicit owner approval.**
+### Free-tier terms checked on 2026-12-24 (re-check before relying on them)
 
-## Build and start
+| | Limit | Effect on Twiggy Genie |
+|---|---|---|
+| Render Free web service | 750 instance-hours a month per workspace, enough for one service. Sleeps after 15 minutes without inbound traffic; the first request then waits about 30–60 s. | A judge's first request after idle is slow. Nothing is lost: all state is in PostgreSQL. |
+| Neon Free | 100 CU-hours a month per project. Compute scales to zero after 5 minutes idle. 1 GB storage. | The catalogue plus demo users use far less than 1 GB. The server's timers query the database only while Render is awake. |
+
+**Do not add a keep-alive pinger.** It would keep both services awake around the clock: about 744 h × 0.25 CU ≈ 186 CU-hours. That exceeds Neon's 100, and Neon suspends the project until the next month. `/healthz` never touches the database.
+
+Render's free web services have no pre-deploy command. So the build runs the migrations and the idempotent catalogue seed, and `DATABASE_URL` is available at build time.
+
+## Settings (`render.yaml`)
 
 | Setting | Value |
 |---|---|
-| Build command | `corepack enable pnpm && pnpm install --frozen-lockfile && pnpm build` |
+| Build command | `corepack enable pnpm && pnpm install --frozen-lockfile && pnpm dataset:fetch && pnpm build && pnpm db:migrate && pnpm db:seed` |
 | Start command | `NODE_ENV=production node --enable-source-maps dist/server/main.js` |
-| Health check path | `/healthz` (liveness; never touches the database) |
-| Node version | Taken from `.node-version` (24.24.0) |
+| Health check | `/healthz` is liveness. `/readyz` is database plus catalogue readiness. |
+| Node | `NODE_VERSION=24.24.0` |
 
-**Don't set `NODE_ENV=production` as a service environment variable.** It would make the build skip devDependencies (TypeScript, Vite). The start command sets it instead.
+Don't set `NODE_ENV=production` as an environment variable. The build would then skip devDependencies (TypeScript, Vite).
 
-`/readyz` is the dependency readiness probe: 200 only when PostgreSQL answers `SELECT 1`. Use it for uptime monitoring and post-deploy smoke checks.
-
-## Environment variables
-
-| Variable | Required | Notes |
-|---|---|---|
-| `DATABASE_URL` | Yes, for readiness | `postgres://…` connection string from the database's internal URL. Mark it as a secret (`sync: false`). |
-| `PUBLIC_URL` | Recommended | `https://<service>.onrender.com`. Used for Origin checks from M2. |
-| `MCP_ALLOWED_ORIGINS` | No | Extra browser origins for `/mcp` (comma-separated). Non-browser MCP clients send no `Origin` and are unaffected. |
-| `MCP_TIMEOUT_MS` | No | Per-request bound for `/mcp`, default 30000 |
-| `TRUST_PROXY` | On Render | `true` (one proxy hop) |
-| `AUTH_HASH_CONCURRENCY` | No | `1` on a 512 MB instance (default 2) |
-| `GOOGLE_GENERATIVE_AI_API_KEY` | For Genie | Secret. Without it Genie reports "not configured"; MCP is unaffected |
-| `GENIE_*` | No | See `docs/DEVELOPMENT.md` (Genie section) |
-| `LOG_LEVEL` | No | `info` by default |
-| `PORT` | No | Render injects it; the app reads it |
-| `HOST` | No | Defaults to `0.0.0.0` in production |
-| `COREPACK_ENABLE_DOWNLOAD_PROMPT` | Build | `0`, so corepack doesn't prompt |
-
-Future variables are listed in `.env.example`: session secret, eval-token switch, LLM provider and key. **The LLM key must be an application API key from the provider's console. A Claude Code subscription or login isn't an API credential** (D35).
-
-## What the owner must do (one time, when approved)
-
-1. Create the PostgreSQL 16 database in a region close to Indian users, if offered.
-2. Create the web service from this repository (or apply `render.yaml`) with the build and start commands above.
-3. Set `DATABASE_URL` (internal URL) and `PUBLIC_URL` as environment secrets.
-4. Deploy, then verify:
-   - `curl -fsS https://<service>/healthz`
-   - `curl -s https://<service>/readyz`, which must show `"database":{"status":"ok"}`
-
-`autoDeploy` is off in `render.yaml`. Enable deploys from `main` only after CI is green, or use a deploy hook from CI.
-
-## Database migrations (from M1)
-
-Migrations are drizzle-kit SQL files committed under the repository. They are applied by `pnpm db:migrate` (a release/build step; the server does not migrate on start), guarded by a PostgreSQL advisory lock, so concurrent runners can't race. Rollback: deploy the previous commit. Migrations are written to be additive during the judging window.
-
-## Dataset ingestion (from M1)
-
-1. `pnpm dataset:fetch` downloads the official archive and verifies every SHA-256. It refuses to overwrite a modified file.
-2. `pnpm db:seed` (M1) loads restaurants and dishes in one transaction and asserts the counts (120 / 3,000). It is idempotent.
-
-On Render this will run as part of the release steps, documented when M1 lands.
-
-## Free staging (M4 plan; not yet deployed)
-
-The owner authorised free staging only (no paid plan, no card). Steps, caveats and verification are in `docs/M4_GENIE_AGENT.md` §17: Neon free PostgreSQL plus a Render **Free** web service whose build command also runs `pnpm dataset:fetch && pnpm db:migrate && pnpm db:seed`. Render free instances sleep when idle, so availability for hidden tests is **not claimed** until observed.
-
-## Fallbacks (R02 research)
-
-| Component | Fallback |
+| Variable | Value |
 |---|---|
-| Host | Railway Hobby, with the same build and start commands |
-| Database | Neon Free; mind its compute-hour limits. `/healthz` deliberately doesn't touch the database, so health checks don't keep it awake. |
+| `DATABASE_URL` | **Secret.** Neon connection string. The app removes Neon's libpq-only `channel_binding` parameter itself; keep `sslmode=require`. |
+| `PUBLIC_URL` | `https://<service>.onrender.com`, used for Origin checks |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | **Secret.** Free-tier Gemini API key. Without it Genie reports "not configured"; MCP and the shop still work. |
+| `GENIE_MODEL` / `GENIE_FALLBACK_MODEL` | `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` (M4.1 findings) |
+| `TRUST_PROXY` | `true` |
+| `LOG_LEVEL`, `COREPACK_ENABLE_DOWNLOAD_PROMPT` | `info`, `0` |
+
+Optional: `MCP_ALLOWED_ORIGINS`, `MCP_TIMEOUT_MS`, `AUTH_HASH_CONCURRENCY=1` on a 512 MB instance, and the `GENIE_*` limits in `docs/DEVELOPMENT.md`.
+
+## Owner steps (about 15 minutes, personal accounts only)
+
+1. **Neon.** Sign up with a personal account, Free plan, no card. Create the project in AWS Singapore with PostgreSQL 16 or 17. Copy the pooled or direct connection string.
+2. **Render.** Sign up with the personal GitHub account `sadhuram09`. Choose *New → Blueprint*, pick `sadhuram09/twiggy-genie` and apply `render.yaml`. Confirm the plan shows **Free**, and don't add a card.
+3. **Secrets.** Enter `DATABASE_URL`, `GOOGLE_GENERATIVE_AI_API_KEY`, and `PUBLIC_URL` (the service URL Render shows).
+4. **Deploy.** Choose *Manual Deploy → Deploy latest commit* (`autoDeploy` is off). The build log must show the migrate summary and a seed summary with 120 restaurants and 3000 dishes.
+5. **Verify** with `BASE=https://<service>.onrender.com`:
+   ```sh
+   curl -fsS $BASE/healthz
+   curl -fsS $BASE/readyz            # "database":{"status":"ok"}, "catalog":{"status":"ready"}
+   curl -fsS $BASE/ | grep -q 'id="root"'
+   TOKEN=$(curl -fsS -X POST $BASE/api/eval/token -H 'content-type: application/json' \
+     -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}' | node -pe 'JSON.parse(require("fs").readFileSync(0)).token')
+   npx @modelcontextprotocol/inspector@2.20.0 --cli $BASE/mcp --transport http \
+     --header "Authorization: Bearer $TOKEN" --method tools/list       # 8 tools
+   BASE_URL=$BASE pnpm -s smoke:backend && BASE_URL=$BASE pnpm -s smoke:mcp
+   LIVE_BASE_URL=$BASE pnpm test:e2e:live                              # real-Gemini browser flow
+   ```
+   Then check in a browser: HTTPS homepage, the guest quick start, a Genie chat, checkout with on-screen confirmation, and tracking.
+6. **Watch it.** Re-check `/readyz` and the Neon CU-hour usage a few times before 2027-01-31.
+
+## Migrations and data
+
+- `pnpm db:migrate` applies the committed drizzle SQL under an advisory lock. Migrations are additive.
+- `pnpm dataset:fetch` downloads the official archive and verifies every SHA-256. Nothing is committed.
+- `pnpm db:seed` loads it in one transaction, checks 120 / 3000 / 6, and is safe to repeat.
+- To roll back, redeploy the previous commit.
+
+## Paid alternative (not authorised)
+
+An always-on Render Starter instance with a paid database would remove cold starts (about $7 + $6 per month at R02 prices). It is **not** purchased and needs explicit owner approval.

@@ -211,6 +211,10 @@ sequenceDiagram
   G-->>U: order-placed (simulated)
 ```
 
+### 7.1 Web app (M5)
+
+The browser is one more client of the same API. It holds a session cookie only, renders typed Genie events (stream, trace, `dishes`, approval and preview cards), and reads the cart and orders from REST. Its own buttons are bound to server `action_id`s: *Review order* calls `POST /api/genie/conversations/:id/preview`, and each decision calls `POST …/actions/:actionId`. Confirmation ids stay in Genie's server-side vault. Tracking uses `GET /api/orders/:id/events` (SSE), with polling as the fallback. Details are in `docs/M5_FRONTEND.md`.
+
 ## 8. Trust boundaries
 
 ```mermaid

@@ -1,4 +1,4 @@
-import type { CartView, PreviewView } from '../../shared/genie-events.js';
+import type { CartView, DishCard, PreviewView } from '../../shared/genie-events.js';
 import type { RecentItem } from './state.js';
 
 /**
@@ -107,6 +107,46 @@ export function recentItems(tool: string, data: Rec): RecentItem[] {
     }
   }
   return out.filter((i) => /^D[0-9]{4}$/.test(i.dish_id)).slice(0, 16);
+}
+
+const optNum = (v: unknown): number | null =>
+  typeof v === 'number' && Number.isFinite(v) ? v : null;
+
+/** Compatible dishes from a search or menu result, for recommendation cards (max 12). */
+export function dishCards(tool: string, data: Rec): DishCard[] {
+  const card = (r: Rec, d: Rec): DishCard => ({
+    dish_id: str(d['id']),
+    name: clip(str(d['name'])),
+    restaurant: {
+      id: str(r['id']),
+      name: clip(str(r['name'])),
+      cuisine: typeof r['cuisine'] === 'string' ? clip(r['cuisine'], 40) : null,
+      rating: optNum(r['rating']),
+      is_open: typeof r['is_open'] === 'boolean' ? r['is_open'] : null,
+    },
+    price_inr: num(d['price_inr']),
+    rating: optNum(d['rating']),
+    veg_type: str(d['veg_type'], 'unknown'),
+    jain_friendly: d['jain_friendly'] === true,
+    spice_level: optNum(d['spice_level']),
+    recorded_allergens: (Array.isArray(d['recorded_allergens']) ? d['recorded_allergens'] : [])
+      .filter((a): a is string => typeof a === 'string')
+      .slice(0, 8),
+    eta_minutes: optNum(d['eta_minutes']),
+  });
+  const out: DishCard[] = [];
+  if (tool === 'search_restaurants') {
+    for (const result of arr(data['results'])) {
+      const r = rec(result['restaurant']);
+      for (const d of arr(result['matching_dishes']).slice(0, 2)) {
+        if (d['compatible'] === true) out.push(card(r, d));
+      }
+    }
+  } else if (tool === 'get_menu') {
+    const r = rec(data['restaurant']);
+    for (const d of arr(data['dishes'])) if (d['compatible'] === true) out.push(card(r, d));
+  }
+  return out.filter((c) => /^D[0-9]{4}$/.test(c.dish_id) && c.price_inr > 0).slice(0, 12);
 }
 
 /** One readable line for the trace panel: counts and states only, never raw catalogue text. */

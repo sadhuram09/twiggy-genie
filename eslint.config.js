@@ -47,7 +47,13 @@ export default tseslint.config(
   {
     // HTTP-level integration tests, the smoke scripts and the Genie eval runner assert on dynamic JSON response bodies (typed `any`).
     // Production code keeps every type-aware rule.
-    files: ['tests/integration/**/*.ts', 'scripts/smoke/**/*.ts', 'scripts/genie/**/*.ts'],
+    files: [
+      'tests/integration/**/*.ts',
+      'tests/e2e/**/*.ts',
+      'scripts/smoke/**/*.ts',
+      'scripts/genie/**/*.ts',
+      'scripts/e2e/**/*.ts',
+    ],
     rules: {
       '@typescript-eslint/no-explicit-any': 'off',
       '@typescript-eslint/no-unsafe-argument': 'off',

@@ -16,8 +16,27 @@ export interface Database {
   close(): Promise<void>;
 }
 
+/**
+ * libpq-only URL options that postgres.js would otherwise forward to the server as startup
+ * parameters (which the server rejects). Hosted providers such as Neon include
+ * `channel_binding=require` in their default connection strings; TLS stays governed by sslmode.
+ */
+const LIBPQ_ONLY_PARAMS = ['channel_binding'];
+
+export function normalizeDatabaseUrl(databaseUrl: string): string {
+  let url: URL;
+  try {
+    url = new URL(databaseUrl);
+  } catch {
+    return databaseUrl;
+  }
+  if (!LIBPQ_ONLY_PARAMS.some((p) => url.searchParams.has(p))) return databaseUrl;
+  for (const p of LIBPQ_ONLY_PARAMS) url.searchParams.delete(p);
+  return url.toString();
+}
+
 export function createDatabase(databaseUrl: string, options: { max?: number } = {}): Database {
-  const sql = postgres(databaseUrl, {
+  const sql = postgres(normalizeDatabaseUrl(databaseUrl), {
     max: options.max ?? 10,
     idle_timeout: 30,
     connect_timeout: 5,

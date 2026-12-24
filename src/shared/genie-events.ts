@@ -61,6 +61,30 @@ export const PreviewView = z.object({
 });
 export type PreviewView = z.infer<typeof PreviewView>;
 
+/**
+ * A dish exactly as a search or menu tool returned it (authoritative catalogue fields only,
+ * compatible with the user's profile). The UI renders cards from these, never from model prose.
+ */
+export const DishCard = z.object({
+  dish_id: z.string(),
+  name: z.string(),
+  restaurant: z.object({
+    id: z.string(),
+    name: z.string(),
+    cuisine: z.string().nullable(),
+    rating: z.number().nullable(),
+    is_open: z.boolean().nullable(),
+  }),
+  price_inr: Inr,
+  rating: z.number().nullable(),
+  veg_type: z.string(),
+  jain_friendly: z.boolean(),
+  spice_level: z.number().int().nullable(),
+  recorded_allergens: z.array(z.string()),
+  eta_minutes: z.number().int().nullable(),
+});
+export type DishCard = z.infer<typeof DishCard>;
+
 export const ChallengeView = z.object({
   code: z.enum(['over_default_budget', 'high_value_over_2000']),
   message: z.string(),
@@ -90,6 +114,8 @@ export const GenieEvent = z.discriminatedUnion('type', [
     call_id: z.string(),
     tool: z.string(),
     label: z.string(),
+    /** The model's arguments after trusted-only ones were removed (shown in the MCP trace). */
+    args: z.record(z.string(), z.unknown()).optional(),
   }),
   z.object({
     type: z.literal('tool-completed'),
@@ -108,6 +134,12 @@ export const GenieEvent = z.discriminatedUnion('type', [
     message: z.string(),
   }),
   z.object({ type: z.literal('cart-updated'), cart: CartView }),
+  z.object({
+    type: z.literal('dishes'),
+    call_id: z.string(),
+    source: z.enum(['search_restaurants', 'get_menu']),
+    dishes: z.array(DishCard).max(12),
+  }),
   z.object({ type: z.literal('clarification'), question: z.string() }),
   z.object({
     type: z.literal('approval-required'),
