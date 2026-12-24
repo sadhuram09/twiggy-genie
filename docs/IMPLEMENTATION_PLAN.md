@@ -102,6 +102,23 @@
 - `place_order` without a valid, unexpired confirmation never succeeds (A35–A38, B41). Replay returns the same order (A37).
 - *Attempt* the Claude custom connector with an API-key bearer. Record the outcome truthfully.
 
+**Status (2026-12-24): done locally, awaiting approval.** Details are in `docs/M3_MCP_SERVER.md`.
+- Every criterion above passes locally:
+  - 8 names with schemas, and a schema-reconciliation test against R02
+  - Inspector CLI `tools/list` and `tools/call`
+  - both eras, with GET/DELETE returning 405
+  - 401, and 403 for a bad Origin
+  - confirmation enforcement and replay
+- **Not yet done:**
+  - Deployment. Inspector against the *deployed* URL is therefore still open.
+  - The Claude connector attempt. It needs a public HTTPS URL; nothing will be claimed until it has been tried.
+- **Added beyond the plan:**
+  - adversarial MCP suite (18) and MCP E2E script (23 steps, in CI)
+  - `tool_audit`
+  - Genie MCP boundary
+  - scrypt upgrade and maintained secret scanner
+  - three product fixes: cart safety ordering, the limit cap in search, and the `/.well-known` 404
+
 ## M4: Genie agent
 
 **Tasks**

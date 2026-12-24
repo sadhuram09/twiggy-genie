@@ -13,6 +13,7 @@ import {
   PASSWORD_MIN,
   dummyHash,
   hashPassword,
+  needsRehash,
   verifyPassword,
 } from './passwords.js';
 
@@ -192,6 +193,15 @@ export class AuthService {
     const ok = await verifyPassword(input.password, user?.hash ?? (await dummyHash()));
     if (!user || !ok || user.disabledAt) {
       throw new DomainError('INVALID_CREDENTIALS', 'Incorrect e-mail or password.');
+    }
+    if (user.hash && needsRehash(user.hash)) {
+      // Upgrade older parameters now that the plaintext is known to be correct. Guarded on the
+      // old value, so a concurrent password change is never overwritten.
+      const upgraded = await hashPassword(input.password);
+      await this.deps.db.orm
+        .update(users)
+        .set({ passwordHash: upgraded })
+        .where(and(eq(users.id, user.id), eq(users.passwordHash, user.hash)));
     }
     const now = this.deps.clock();
     return withTx(this.deps.db, async (tx) => ({

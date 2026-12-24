@@ -29,6 +29,13 @@
       "when": 1798061627194,
       "tag": "0003_order_lifecycle_guards",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798094241571,
+      "tag": "0004_mcp_tool_audit",
+      "breakpoints": true
     }
   ]
 }

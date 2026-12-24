@@ -64,6 +64,30 @@ Details: `docs/M1_DATA_AND_SAFETY.md`.
 
 Details: `docs/M2_COMMERCE_AND_CHECKOUT.md`.
 
+## The MCP server in one paragraph (built in M3)
+
+1. `/mcp` speaks Streamable HTTP through the official TypeScript SDK (v2). Each request gets a fresh, stateless server bound to the caller from the bearer token, so there are no sessions and a restart changes nothing.
+2. The eight tools are thin adapters over the M2 services. No tool takes a user id; identity comes only from the token.
+3. Inputs are strict and bounded. Outputs are generated projections, validated against the advertised schemas, and never include raw restaurant text.
+4. A failure is an `isError` result with a stable code, a `retryable` flag and a `next_action`. Safety failures say "do not retry". Internal errors are generic.
+5. Every call leaves an audit row with no payloads or secrets.
+
+Details: `docs/M3_MCP_SERVER.md`.
+
+## Why the confirmation id lives in code
+
+- A tool description can *ask* a client to show the preview and wait for "yes", but it can't make it.
+- So the server makes the id hard to misuse:
+  - it is single-use, expires after 10 minutes, and belongs to its owner
+  - any change makes it stale
+  - big or over-budget orders need a challenge that can't be acknowledged on the first call
+- Inside Genie, the model never sees the id at all:
+  - our app code keeps it
+  - `place_order` isn't in the model's tool list
+  - only the approve button (M4) can spend it
+
+  A prompt-injected model therefore cannot place an order.
+
 ## What we measure
 
 | Suite | What it covers |
@@ -77,6 +101,7 @@ Numbers in the README come only from committed run files.
 ## Honest limitations
 
 - A third-party MCP client could skip asking its user. We force a preview step and a second challenge for big orders, but we can't see their UI.
-- The dataset doesn't track fish and some other allergens. We block on name keywords and label them as unverified. We never claim a dish is "safe".
+- The dataset doesn't track fish and some other allergens. A user with such an allergy can't order at all, because the data can't confirm its absence. We never claim a dish is "safe"; menus show *recorded* allergens.
+- The MCP server uses bearer tokens, not OAuth, so OAuth-only clients can't connect. It has been tested with the official SDK client and MCP Inspector (CLI), locally only.
 - ETA without an address is an estimate from the city centre.
 - One server instance: fine for judging, not for production scale.

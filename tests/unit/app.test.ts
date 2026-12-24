@@ -129,8 +129,14 @@ describe('SPA serving', () => {
     expect(res.headers.get('cache-control')).toContain('immutable');
   });
 
-  it('keeps JSON 404s for API and MCP paths', async () => {
-    for (const p of ['/api/unknown', '/mcp']) {
+  it('keeps JSON 404s for API, MCP and /.well-known paths (no OAuth metadata is served)', async () => {
+    for (const p of [
+      '/api/unknown',
+      '/mcp',
+      '/.well-known/oauth-protected-resource',
+      '/.well-known/oauth-protected-resource/mcp',
+      '/.well-known/oauth-authorization-server',
+    ]) {
       const res = await app.request(p);
       expect(res.status).toBe(404);
       expect(res.headers.get('content-type')).toContain('application/json');

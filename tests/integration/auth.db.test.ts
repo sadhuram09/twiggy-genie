@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { RateLimiter } from '../../src/server/auth/rate-limit.js';
 import { datasetAvailable } from '../helpers/dataset.js';
+import { legacyHash } from '../helpers/legacy-hash.js';
 import { testDatabaseUrl } from './db-helpers.js';
 import type { Harness } from './commerce-harness.js';
 import {
@@ -175,7 +176,7 @@ describe.skipIf(!testDatabaseUrl || !datasetAvailable)(
         const [u] = await h.db.sql<{ password_hash: string }[]>`
         select password_hash from users where email = 'alice@example.com'`;
         expect(u!.password_hash).toMatch(
-          /^scrypt\$32768\$8\$1\$[A-Za-z0-9_-]{22}\$[A-Za-z0-9_-]{43}$/,
+          /^scrypt\$131072\$8\$1\$[A-Za-z0-9_-]{22}\$[A-Za-z0-9_-]{43}$/,
         );
         expect(u!.password_hash).not.toContain(PASSWORD);
       });
@@ -222,6 +223,52 @@ describe.skipIf(!testDatabaseUrl || !datasetAvailable)(
           expect(r.body.error.code).toBe('INVALID_CREDENTIALS');
         }
         expect(wrong.body.error.message).toBe(unknown.body.error.message);
+      });
+
+      it('accepts an M1/M2-parameter hash and upgrades it on login, not on failure', async () => {
+        await register('legacy@example.com');
+        const old = legacyHash(PASSWORD);
+        await h.db.sql`update users set password_hash = ${old} where email = 'legacy@example.com'`;
+        const read = async () =>
+          (
+            await h.db.sql<{ password_hash: string }[]>`
+              select password_hash from users where email = 'legacy@example.com'`
+          )[0]!.password_hash;
+        const wrong = await call(h, 'POST', '/api/auth/login', {
+          body: { email: 'legacy@example.com', password: 'nope nope nope' },
+        });
+        expect(wrong.status).toBe(401);
+        expect(await read()).toBe(old);
+        const ok = await call(h, 'POST', '/api/auth/login', {
+          body: { email: 'legacy@example.com', password: PASSWORD },
+        });
+        expect(ok.status).toBe(200);
+        const upgraded = await read();
+        expect(upgraded).toMatch(/^scrypt\$131072\$8\$1\$/);
+        const again = await call(h, 'POST', '/api/auth/login', {
+          body: { email: 'legacy@example.com', password: PASSWORD },
+        });
+        expect(again.status).toBe(200);
+        expect(await read()).toBe(upgraded);
+      });
+
+      it('MCP and Genie bearer tokens cannot perform web-session-only operations', async () => {
+        const t = await evalToken(h);
+        const genie = (await h.services.auth.issueToken(await userIdOf(h, t), 'genie')).token;
+        const ops: [string, string, unknown][] = [
+          ['POST', '/api/auth/tokens', {}],
+          ['GET', '/api/auth/tokens', undefined],
+          ['POST', '/api/auth/logout-all', undefined],
+          ['PATCH', '/api/profile', { diet: 'nonveg' }],
+          ['POST', '/api/profile/addresses', { line1: 'Elsewhere', city: 'Pune' }],
+          ['PUT', '/api/cart/spending-limit', { max_total_inr: null }],
+        ];
+        for (const token of [t, genie]) {
+          for (const [method, path, body] of ops) {
+            const r = await call(h, method, path, { token, ...(body ? { body } : {}) });
+            expect(r.status, `${method} ${path}`).toBe(403);
+          }
+        }
       });
 
       it.each([

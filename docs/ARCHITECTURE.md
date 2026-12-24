@@ -161,23 +161,28 @@ sequenceDiagram
 
 ## 6. MCP request lifecycle
 
+Implemented in M3 (`src/server/mcp/`; see `docs/M3_MCP_SERVER.md`).
+
 ```mermaid
 sequenceDiagram
   participant C as MCP client
-  participant H as Hono /mcp
-  participant S as createMcpHandler (per-request McpServer)
-  participant K as Commerce core
-  C->>H: POST /mcp (Bearer, Accept, MCP-Protocol-Version, Mcp-Method[, Mcp-Name])
-  H->>H: Origin allow-list → 403 · rate limit → 429 · bearer → 401 + WWW-Authenticate
-  H->>S: handler.fetch(req, {authInfo})
+  participant H as Hono /mcp route
+  participant S as createMcpHandler (fresh McpServer per request)
+  participant K as M2 commerce services
+  participant A as tool_audit
+  C->>H: POST /mcp (Authorization: Bearer, Accept, JSON-RPC body)
+  H->>H: Origin (only if present) → 403 · size → 413 · bearer → 401 + WWW-Authenticate · session kind → 403 · rate → 429
+  H->>S: handler.fetch(req, {authInfo: caller}) raced against a 30 s timeout (→ 504)
   alt modern 2026-07-28
-    S->>S: validate headers vs body (-32020), version (-32022)
-  else legacy initialize / follow-ups
-    S->>S: stateless legacy handling (no session id)
+    S->>S: server/discover, _meta envelope
+  else legacy 2024-11-05 … 2025-11-25
+    S->>S: stateless initialize / tools/* (GET, DELETE → 405)
   end
-  S->>K: tool handler(args validated by zod, ctx.http.authInfo.userId)
-  K-->>S: result | DomainError
-  S-->>C: 200 {structuredContent + text} | {isError:true, ToolError}
+  S->>S: strict zod input validation (isError on failure)
+  S->>K: service call with caller.userId (never an argument)
+  K-->>S: DTO | DomainError
+  S-->>C: {structuredContent + JSON text} | {isError, text-only error envelope}
+  S--)A: async audit row (no payloads, no secrets)
 ```
 
 ## 7. Genie and checkout sequence

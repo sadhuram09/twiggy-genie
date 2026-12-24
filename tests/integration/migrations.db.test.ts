@@ -18,6 +18,7 @@ const EXPECTED_TABLES = [
   'orders',
   'profiles',
   'restaurants',
+  'tool_audit',
   'user_allergens',
   'users',
 ];
@@ -37,12 +38,13 @@ describe.skipIf(!testDatabaseUrl)('migrations against a fresh PostgreSQL', () =>
 
   it('reports every migration pending on an empty database', async () => {
     const s = await migrationStatus(testDatabaseUrl);
-    expect(s).toMatchObject({ expected: 4, applied: 0, unknownApplied: 0 });
+    expect(s).toMatchObject({ expected: 5, applied: 0, unknownApplied: 0 });
     expect(s.pending).toEqual([
       '0000_catalog_identity_checkout',
       '0001_immutable_order_snapshots',
       '0002_m2_auth_cart_checkout',
       '0003_order_lifecycle_guards',
+      '0004_mcp_tool_audit',
     ]);
   });
 
@@ -60,14 +62,14 @@ describe.skipIf(!testDatabaseUrl)('migrations against a fresh PostgreSQL', () =>
     const [journal] = await db.sql<
       { n: number }[]
     >`select count(*)::int as n from drizzle.__drizzle_migrations`;
-    expect(journal?.n).toBe(4);
+    expect(journal?.n).toBe(5);
   });
 
   it('is a no-op when re-run', async () => {
     const before =
       await db.sql`select id, hash, created_at from drizzle.__drizzle_migrations order by id`;
     const s = await runMigrations(testDatabaseUrl);
-    expect(s).toMatchObject({ expected: 4, applied: 4, pending: [] });
+    expect(s).toMatchObject({ expected: 5, applied: 5, pending: [] });
     const after =
       await db.sql`select id, hash, created_at from drizzle.__drizzle_migrations order by id`;
     expect(after).toEqual(before);

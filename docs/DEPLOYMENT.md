@@ -33,6 +33,8 @@
 |---|---|---|
 | `DATABASE_URL` | Yes, for readiness | `postgres://…` connection string from the database's internal URL. Mark it as a secret (`sync: false`). |
 | `PUBLIC_URL` | Recommended | `https://<service>.onrender.com`. Used for Origin checks from M2. |
+| `MCP_ALLOWED_ORIGINS` | No | Extra browser origins for `/mcp` (comma-separated). Non-browser MCP clients send no `Origin` and are unaffected. |
+| `MCP_TIMEOUT_MS` | No | Per-request bound for `/mcp`, default 30000 |
 | `LOG_LEVEL` | No | `info` by default |
 | `PORT` | No | Render injects it; the app reads it |
 | `HOST` | No | Defaults to `0.0.0.0` in production |

@@ -34,6 +34,19 @@
 
 G3 (SSE) moved to M5. The tracking DTO and the append-only events are ready.
 
+**Implemented in M3** (MCP server over the M2 services; details in `docs/M3_MCP_SERVER.md`):
+
+| Rows | Where | Tests |
+|---|---|---|
+| M3.1 (8 names) | `mcp/tools.ts` | `mcp.db.test.ts` (both eras), `mcp-contract.test.ts`, Inspector CLI |
+| M3.2 (typed schemas) | `mcp/schemas.ts`; reconciled with `R02_TOOL_SCHEMAS.json` | `mcp-contract.test.ts` (fields, required sets, R02 input examples, bounds); SDK client validates every output |
+| M3.3, B42, B43 (auth, isolation) | `mcp/http.ts` (bearer, kind, Origin, rate limit), caller in `authInfo` | `mcp.db.test.ts` (missing, invalid, expired, revoked, session token, cookie, Origin, 8 concurrent users) |
+| M3.4 (real client) | Streamable HTTP, stateless | SDK client 2.6.0, Inspector 2.20.0 CLI and raw JSON-RPC, all **local**. Deployed URL and Claude connector still open |
+| M3.5, A35–A38, B40, B41 (confirmation) | M2 checkout via `place_order` | `mcp-adversarial.db.test.ts` 09–12 and 16; E2E steps 10 and 13 |
+| M3.6 (test token in README) | README "Getting a test token" and "Connecting an MCP client" | Manual check |
+| M5.1–M5.4 over MCP | Profile-scoped tools; descriptions never exposed | `mcp-adversarial.db.test.ts` 01–08, 13–15, 17, 18 |
+| M4.1 groundwork (Genie uses MCP) | `genie/mcp-client.ts` | `genie-boundary.db.test.ts` (audit shows `token_kind = genie`) |
+
 **Test ids**
 - A/B/C prefixes refer to `research/R02_EVALUATION_STRATEGY.md`.
 - M-numbers refer to `docs/IMPLEMENTATION_PLAN.md`.
@@ -51,9 +64,9 @@ G3 (SSE) moved to M5. The tracking DTO and the append-only events are ready.
 | M3.1 | MCP tools: the 8 names | `registerTool` ×8 | `tools/list` test | M3 |
 | M3.2 | Typed input and output schemas | zod → JSON Schema; `R02_TOOL_SCHEMAS.json` equivalence test | Schema test | M3 |
 | M3.3 | Per-user auth, `/mcp` bearer | Token middleware → `authInfo` | B43, B42 | M3 |
-| M3.4 | Works from a real client | Inspector CLI and web on the deployed URL; Claude connector attempt | Recorded transcripts in README | M3 |
+| M3.4 | Works from a real client | Inspector CLI on the deployed URL; Claude connector attempt | Local: SDK client, Inspector CLI, `curl`. Deployed: pending | M3 |
 | M3.5 | `place_order` never succeeds without a valid, unexpired confirmation | Confirmation protocol (security §4) | A35–A38, B40, B41, C1, C3 | M2, M3 |
-| M3.6 | README: how to get a test token | README section + `/connect` page | Manual check | M3 |
+| M3.6 | README: how to get a test token | README section (+ `/connect` page in M5) | Manual check | M3 |
 | T.1 | `POST /api/eval/token` → `{"token"}`, fresh user every call | Eval-token route | C11; contract test | M2 |
 | M4.1 | Natural-language ordering on the same MCP tools | AI SDK MCP client over loopback `/mcp` | Suite A; audit shows `client=genie` | M4 |
 | M4.2 | Multi-turn ("make it two", swap less spicy) | `add_to_cart` mode `set`, `replaces_dish_id`; fresh cart each turn | Scripted multi-turn tests | M4 |
@@ -79,4 +92,4 @@ G3 (SSE) moved to M5. The tracking DTO and the append-only events are ready.
 **Residual risks** (documented, not gaps):
 - External clients can skip human consent (security §4.5).
 - An approval acknowledgement is client-supplied. The server binds it to an issued challenge but can't prove a human gave it (M2 doc §7).
-- Claude, ChatGPT and Cursor compatibility is unverified until tested.
+- Claude, ChatGPT and Cursor compatibility is unverified until tested. Clients that accept only OAuth cannot connect (D69).

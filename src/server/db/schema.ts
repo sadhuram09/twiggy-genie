@@ -589,3 +589,43 @@ export const orderStatusEvents = pgTable(
     check('order_status_events_source_known', sql`${t.source} in ('schedule', 'user', 'system')`),
   ],
 );
+
+/**
+ * Minimal MCP tool-call audit (M3). Deliberately excludes payloads: no arguments, results,
+ * tokens, confirmation ids, addresses or dataset text. `order_id` is an opaque public id kept
+ * for correlation with order history; `request_id` matches the HTTP request log line.
+ */
+export const toolAudit = pgTable(
+  'tool_audit',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    requestId: text('request_id').notNull(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenKind: tokenKindEnum('token_kind').notNull(),
+    tool: text('tool').notNull(),
+    protocolEra: text('protocol_era').notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull(),
+    durationMs: integer('duration_ms').notNull(),
+    ok: boolean('ok').notNull(),
+    errorCode: text('error_code'),
+    orderId: text('order_id'),
+  },
+  (t) => [
+    index('tool_audit_user_started_idx').on(t.userId, t.startedAt),
+    check('tool_audit_tool_name', sql`${t.tool} ~ '^[a-z_]{1,40}$'`),
+    check('tool_audit_era', sql`${t.protocolEra} in ('legacy', 'modern')`),
+    check('tool_audit_duration', sql`${t.durationMs} >= 0`),
+    check('tool_audit_request_id_len', sql`char_length(${t.requestId}) between 1 and 64`),
+    check(
+      'tool_audit_error_code',
+      sql`${t.errorCode} is null or ${t.errorCode} ~ '^[A-Z_]{1,40}$'`,
+    ),
+    check('tool_audit_ok_iff_no_error', sql`${t.ok} = (${t.errorCode} is null)`),
+    check(
+      'tool_audit_order_id',
+      sql`${t.orderId} is null or ${t.orderId} ~ '^ord_[A-Za-z0-9_-]{16,40}$'`,
+    ),
+  ],
+);

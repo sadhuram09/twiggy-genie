@@ -315,6 +315,25 @@ export class CartService {
         throw new DomainError('NOT_FOUND', `Dish ${input.dish_id} is not in your cart`);
       }
 
+      // Safety rules for anything being added or increased (removing is always allowed).
+      // Checked before the restaurant conflict, so an unsafe dish is refused outright instead
+      // of prompting the user to empty their cart for something they cannot order.
+      const newQty = next.get(input.dish_id) ?? 0;
+      if (newQty > MAX_LINE_QUANTITY) {
+        throw new DomainError('CART_LIMIT', `At most ${MAX_LINE_QUANTITY} of one dish per order`, {
+          dish_id: input.dish_id,
+          quantity: newQty,
+        });
+      }
+      if (newQty > prevQty || action === 'replaced') {
+        const evaluation = evaluateDish(
+          shopper.profile,
+          target.dish,
+          target.restaurant,
+          input.dish_id,
+        );
+        if (!evaluation.compatible) throwViolations(evaluation.violations);
+      }
       // One restaurant per cart: never discard the existing cart silently.
       const others = [...next.keys()].filter((id) => id !== input.dish_id);
       const otherRows = await readDishes(tx, others, { lock: true });
@@ -345,23 +364,6 @@ export class CartService {
         for (const id of foreign) next.delete(id);
       }
 
-      // Safety rules for anything being added or increased (removing is always allowed).
-      const newQty = next.get(input.dish_id) ?? 0;
-      if (newQty > MAX_LINE_QUANTITY) {
-        throw new DomainError('CART_LIMIT', `At most ${MAX_LINE_QUANTITY} of one dish per order`, {
-          dish_id: input.dish_id,
-          quantity: newQty,
-        });
-      }
-      if (newQty > prevQty || action === 'replaced') {
-        const evaluation = evaluateDish(
-          shopper.profile,
-          target.dish,
-          target.restaurant,
-          input.dish_id,
-        );
-        if (!evaluation.compatible) throwViolations(evaluation.violations);
-      }
       const itemCount = [...next.values()].reduce((s, q) => s + q, 0);
       if (itemCount > MAX_CART_ITEMS) {
         throw new DomainError('CART_LIMIT', `At most ${MAX_CART_ITEMS} items per order`, {

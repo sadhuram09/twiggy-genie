@@ -116,4 +116,19 @@ curl -s -X POST http://127.0.0.1:3000/api/eval/token -H 'content-type: applicati
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
 
-Use it as `Authorization: Bearer <token>` for `/api/*` now, and for `/mcp` once M3 ships. The design and every endpoint are described in `docs/M2_COMMERCE_AND_CHECKOUT.md`.
+Use it as `Authorization: Bearer <token>` for `/api/*` and `/mcp`. The design and every endpoint are described in `docs/M2_COMMERCE_AND_CHECKOUT.md`.
+
+## MCP server and smoke test (M3)
+
+```bash
+BASE_URL=http://127.0.0.1:3000 pnpm smoke:mcp                        # legacy initialize
+BASE_URL=http://127.0.0.1:3000 MCP_NEGOTIATION=auto pnpm smoke:mcp   # modern 2026-07-28
+pnpm scan:secrets                                                    # secretlint, recommended rules
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MCP_ALLOWED_ORIGINS` | empty | Extra browser origins allowed to call `/mcp` (comma-separated, e.g. a local Inspector UI). `PUBLIC_URL`'s origin is always allowed; requests without `Origin` are allowed but still need a token |
+| `MCP_TIMEOUT_MS` | `30000` | Upper bound for one `/mcp` request (1000–120000) |
+
+The scrypt cost (N=2^17) makes each password test take about a second; the password test group has a 60 s timeout. The transport, auth, tools, errors, security review, client setup and test inventory are in `docs/M3_MCP_SERVER.md`.

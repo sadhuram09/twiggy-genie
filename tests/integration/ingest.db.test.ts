@@ -2,7 +2,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import type { ParsedDataset } from '../../src/server/catalog/dataset.js';
 import { IngestError, ingestCatalog } from '../../src/server/catalog/ingest.js';
-import { CatalogNotReadyError, CatalogService } from '../../src/server/catalog/service.js';
+import {
+  CatalogNotReadyError,
+  CatalogService,
+  loadCatalogFromDatabase,
+} from '../../src/server/catalog/service.js';
 import { createDatabase } from '../../src/server/db/client.js';
 import { runMigrations } from '../../src/server/db/migrate.js';
 import { buildCatalog } from '../../src/server/domain/catalog.js';
@@ -101,6 +105,34 @@ describe.skipIf(!testDatabaseUrl || !datasetAvailable)('official catalogue inges
     expect(await counts()).toEqual({ r: 120, d: 3_000, c: 6, imports: 2 });
     const items = await sql`select dish_id, quantity from cart_items where cart_id = ${cart!.id}`;
     expect(items).toEqual([{ dish_id: 'D0001', quantity: 2 }]);
+  });
+
+  it('serialises concurrent ingests and never lets a concurrent load see a partial catalogue', async () => {
+    // Drift some rows so the ingests really write while loads run alongside them.
+    await sql`update dishes set price_paise = price_paise + 1 where id in ('D0001', 'D0002', 'D0003')`;
+    const service = new CatalogService(db);
+    const before = (await counts()).imports;
+    const [i1, i2, i3, ...loads] = await Promise.all([
+      ingestCatalog(db, parsed, sha),
+      ingestCatalog(db, parsed, sha),
+      ingestCatalog(db, parsed, sha),
+      ...Array.from({ length: 6 }, () =>
+        new Promise((r) => setTimeout(r, 5)).then(() => loadCatalogFromDatabase(db)),
+      ),
+    ]);
+    // Exactly one run repaired the drift; the others (after the lock) found nothing to do.
+    const updated = [i1, i2, i3].map((s) => s.dishes.updated).sort();
+    expect(updated).toEqual([0, 0, 3]);
+    expect((await counts()).imports).toBe(before + 3);
+    for (const c of loads) {
+      expect(c.restaurants.size).toBe(120);
+      expect(c.dishes.size).toBe(3_000);
+    }
+    const loaded = await service.load();
+    for (const id of ['D0001', 'D0002', 'D0003']) {
+      const official = parsed.dishes.find((d) => d.id === id)!;
+      expect(loaded.dishes.get(id)?.pricePaise).toBe(official.pricePaise);
+    }
   });
 
   it('restores a drifted row and reports it as updated', async () => {

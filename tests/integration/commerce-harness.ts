@@ -1,6 +1,10 @@
 import type { Hono } from 'hono';
 
+import { serve } from '@hono/node-server';
+
 import { createApp } from '../../src/server/app.js';
+import { createMcpRoute } from '../../src/server/mcp/http.js';
+import { createMcpEndpoint } from '../../src/server/mcp/server.js';
 import type { RateLimits } from '../../src/server/auth/rate-limit.js';
 import { RateLimiter } from '../../src/server/auth/rate-limit.js';
 import { ingestCatalog } from '../../src/server/catalog/ingest.js';
@@ -48,6 +52,7 @@ export function generousLimits(): RateLimits {
     registerPerIp: big(),
     tokenCreatePerUser: big(),
     apiPerUser: big(),
+    mcpPerToken: big(),
   };
 }
 
@@ -58,12 +63,16 @@ export interface Harness {
   clock: TestClock;
   app: Hono;
   logs: string[];
+  /** Serves the app over real HTTP on an ephemeral loopback port. */
+  listen(): Promise<{ url: string; close(): Promise<void> }>;
   close(): Promise<void>;
   /** Re-creates the service graph (e.g. to simulate a process restart). */
   restartServices(): ApiServices;
 }
 
-export async function createHarness(opts: { limits?: RateLimits } = {}): Promise<Harness> {
+export async function createHarness(
+  opts: { limits?: RateLimits; mcpTimeoutMs?: number; mcpAllowedOrigins?: string[] } = {},
+): Promise<Harness> {
   await resetTestDatabase();
   await runMigrations(testDatabaseUrl);
   const db = createDatabase(testDatabaseUrl, { max: 12 });
@@ -77,14 +86,25 @@ export async function createHarness(opts: { limits?: RateLimits } = {}): Promise
   const services = make();
   const logs: string[] = [];
   const logger = createLogger('debug', (line) => logs.push(line));
+  const limits = opts.limits ?? generousLimits();
+  const mcpHandler = createMcpEndpoint({ api: services, db, logger, clock: clock.now });
   const app = createApp({
     logger,
     db,
     catalog,
+    mcp: createMcpRoute({
+      auth: services.auth,
+      handler: mcpHandler,
+      logger,
+      limiter: limits.mcpPerToken,
+      allowedOrigins: opts.mcpAllowedOrigins ?? ['http://localhost'],
+      timeoutMs: opts.mcpTimeoutMs ?? 30_000,
+      maxBodyBytes: 64 * 1024,
+    }),
     api: {
       services,
       options: {
-        limits: opts.limits ?? generousLimits(),
+        limits,
         publicOrigin: 'http://localhost',
         trustProxy: false,
         secureCookies: false,
@@ -98,7 +118,23 @@ export async function createHarness(opts: { limits?: RateLimits } = {}): Promise
     clock,
     app,
     logs,
-    close: () => db.close(),
+    listen: () =>
+      new Promise((resolve) => {
+        const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port: 0 }, (info) => {
+          const { port } = info;
+          resolve({
+            url: `http://127.0.0.1:${port}`,
+            close: () =>
+              new Promise<void>((done) => {
+                server.close(() => done());
+              }),
+          });
+        });
+      }),
+    close: async () => {
+      await mcpHandler.close();
+      await db.close();
+    },
     restartServices: make,
   };
 }

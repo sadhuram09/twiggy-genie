@@ -27,6 +27,22 @@ const EnvSchema = z
     /** Lifecycle compression for the simulated delivery (0.1: 43 minutes → about 4.3). */
     SIM_TIME_SCALE: z.coerce.number().gt(0).max(1).default(0.1),
     CONFIRMATION_TTL_SECONDS: z.coerce.number().int().min(60).max(3_600).default(600),
+    /**
+     * Extra browser origins allowed to call /mcp (comma-separated, e.g. a local MCP Inspector
+     * UI). PUBLIC_URL's origin is always allowed; requests without an Origin header (non-browser
+     * MCP clients) are always allowed and still need a bearer token.
+     */
+    MCP_ALLOWED_ORIGINS: z
+      .string()
+      .default('')
+      .transform((v) =>
+        v
+          .split(',')
+          .map((o) => o.trim())
+          .filter(Boolean),
+      )
+      .pipe(z.array(z.url({ protocol: /^(https?|chrome-extension|moz-extension)$/ })).max(20)),
+    MCP_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(30_000),
   })
   .transform((env) => ({
     ...env,

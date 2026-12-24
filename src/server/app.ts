@@ -23,6 +23,8 @@ export interface AppDeps {
   webDistDir?: string;
   /** Commerce REST API; mounted at /api when a database is configured. */
   api?: { services: ApiServices; options: ApiOptions } | null;
+  /** Remote MCP endpoint (Streamable HTTP); mounted at /mcp when the API is available. */
+  mcp?: Hono<{ Variables: { requestId: string } }> | null;
 }
 
 type DatabaseCheck =
@@ -30,11 +32,13 @@ type DatabaseCheck =
   | { status: 'not_configured' }
   | { status: 'error'; latency_ms: number; error: string };
 
-const API_PREFIXES = ['/api/', '/mcp'];
+// /.well-known/* must never fall through to the SPA: OAuth-probing MCP clients expect a 404,
+// not an HTML page with status 200.
+const API_PREFIXES = ['/api/', '/mcp', '/.well-known/'];
 const isApiPath = (p: string): boolean =>
   p === '/api' || API_PREFIXES.some((prefix) => p === prefix || p.startsWith(prefix));
 
-export function createApp({ logger, db, catalog, webDistDir, api }: AppDeps): Hono {
+export function createApp({ logger, db, catalog, webDistDir, api, mcp }: AppDeps): Hono {
   const app = new Hono();
 
   app.use('*', requestId());
@@ -93,6 +97,7 @@ export function createApp({ logger, db, catalog, webDistDir, api }: AppDeps): Ho
   });
 
   if (api) app.route('/api', createApiRoutes(api.services, api.options));
+  if (mcp) app.route('/mcp', mcp);
 
   if (webDistDir) mountWebApp(app, webDistDir, logger);
 

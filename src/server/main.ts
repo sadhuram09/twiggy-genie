@@ -8,6 +8,8 @@ import { ConfigError, loadConfig } from './config.js';
 import { createDatabase } from './db/client.js';
 import { describeDbError } from './db/errors.js';
 import { createLogger } from './logger.js';
+import { createMcpRoute } from './mcp/http.js';
+import { createMcpEndpoint } from './mcp/server.js';
 
 const CATALOG_SYNC_MS = 60_000;
 const TOKEN_PURGE_MS = 3_600_000;
@@ -95,6 +97,8 @@ function main(): void {
   purgeTimer.unref();
 
   const publicUrl = config.PUBLIC_URL ? new URL(config.PUBLIC_URL) : null;
+  const limits = defaultRateLimits();
+  const mcpHandler = services && db ? createMcpEndpoint({ api: services, db, logger }) : null;
   const app = createApp({
     logger,
     db,
@@ -103,13 +107,28 @@ function main(): void {
       ? {
           services,
           options: {
-            limits: defaultRateLimits(),
+            limits,
             publicOrigin: publicUrl ? publicUrl.origin : null,
             trustProxy: config.TRUST_PROXY,
             secureCookies: config.NODE_ENV === 'production' || publicUrl?.protocol === 'https:',
           },
         }
       : null,
+    mcp:
+      services && mcpHandler
+        ? createMcpRoute({
+            auth: services.auth,
+            handler: mcpHandler,
+            logger,
+            limiter: limits.mcpPerToken,
+            allowedOrigins: [
+              ...(publicUrl ? [publicUrl.origin] : []),
+              ...config.MCP_ALLOWED_ORIGINS.map((o) => new URL(o).origin),
+            ],
+            timeoutMs: config.MCP_TIMEOUT_MS,
+            maxBodyBytes: 64 * 1024,
+          })
+        : null,
     ...(config.NODE_ENV === 'production' ? { webDistDir: config.WEB_DIST_DIR } : {}),
   });
 
@@ -137,6 +156,12 @@ function main(): void {
     server.close((closeError) => {
       void (async () => {
         if (closeError) logger.error('http server close failed', { error: closeError });
+        try {
+          // Abort in-flight MCP exchanges (each is one request; nothing to resume).
+          await mcpHandler?.close();
+        } catch (error) {
+          logger.error('mcp handler close failed', { error });
+        }
         try {
           await db?.close();
         } catch (error) {

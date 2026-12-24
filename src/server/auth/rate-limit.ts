@@ -57,6 +57,8 @@ export interface RateLimits {
   registerPerIp: RateLimiter;
   tokenCreatePerUser: RateLimiter;
   apiPerUser: RateLimiter;
+  /** /mcp requests per bearer token (one tool call or list per request). */
+  mcpPerToken: RateLimiter;
 }
 
 /**
@@ -73,5 +75,6 @@ export function defaultRateLimits(): RateLimits {
     registerPerIp: new RateLimiter(20, 60 * MIN),
     tokenCreatePerUser: new RateLimiter(10, 60 * MIN),
     apiPerUser: new RateLimiter(300, MIN),
+    mcpPerToken: new RateLimiter(300, MIN),
   };
 }

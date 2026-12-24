@@ -6,9 +6,9 @@ A food-ordering platform for the **India AI Open 2026** challenge. It has three 
 2. **Authenticated remote MCP server** (Streamable HTTP at `/mcp`) exposing eight ordering tools to any MCP client.
 3. **Genie**, a conversational ordering agent that uses those same MCP tools. Diet, allergen, budget and explicit-confirmation guardrails are enforced in server code, not in prompts.
 
-> **Project status: M2 (authentication, commerce API and transactional checkout).** The commerce backend is implemented and tested against real PostgreSQL. **Not implemented yet:** MCP tools (M3), Genie (M4), the food-app UI (M5) and the evaluation suite (M6). Delivery is **simulated**. This README does not claim any deployment, evaluation score or client compatibility that hasn't been demonstrated.
+> **Project status: M3 (MCP server).** The commerce backend and the eight-tool MCP server are implemented and tested locally against real PostgreSQL. They have been verified with the official MCP SDK client and with MCP Inspector (CLI). **Not implemented yet:** the Genie agent (M4), the food-app UI (M5) and the evaluation suite (M6). **No deployment exists yet.** Delivery is **simulated**. This README does not claim any deployment, evaluation score or client compatibility that hasn't been demonstrated.
 
-## What works today (M0 – M2)
+## What works today (M0 – M3)
 
 | Capability | Status |
 |---|---|
@@ -18,7 +18,7 @@ A food-ordering platform for the **India AI Open 2026** challenge. It has three 
 | Structured JSON logging with secret redaction (bearer tokens, `tg_` / `cnf_` ids, API keys, DSN passwords) | Implemented, tested |
 | Graceful shutdown on SIGTERM/SIGINT | Implemented, smoke-tested |
 | Hash-verified dataset download and extraction (`pnpm dataset:fetch`) | Implemented, tested |
-| PostgreSQL schema (15 tables) with versioned Drizzle migrations; DB-level money, quantity, ownership, single-restaurant-cart and immutable-order-snapshot constraints | Implemented, tested on PostgreSQL 16 |
+| PostgreSQL schema (16 tables, incl. `tool_audit`) with versioned Drizzle migrations; DB-level money, quantity, ownership, single-restaurant-cart and immutable-order-snapshot constraints | Implemented, tested on PostgreSQL 16 |
 | Catalogue ingestion: checksum, strict validation, transactional idempotent upsert of 120 restaurants / 3,000 dishes (`pnpm db:seed`) | Implemented, tested (rerun: 0 changes) |
 | Deterministic rules: diet matrix, allergen normalisation (aliases, untracked allergens such as fish), exact paise money, explicit limit, default budget, separate ₹2,000 approval | Implemented, tested |
 | Central ETA model and deterministic search with no-result explanations | Implemented, tested |
@@ -32,6 +32,14 @@ A food-ordering platform for the **India AI Open 2026** challenge. It has three 
 | Simulated lifecycle PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED; cancellation in PLACED/ACCEPTED | Implemented, tested (restart recovery, races) |
 | Untracked allergens (fish, sesame, …) block ordering: the data can't confirm their absence | Implemented, tested |
 | Backend end-to-end smoke test over real HTTP (`pnpm smoke:backend`; not an official evaluation) | Implemented, runs in CI |
+| **MCP server** at `/mcp`: Streamable HTTP, stateless, official TypeScript SDK v2 2.6.0; legacy (`initialize`, 2024-11-05 … 2025-11-25) and modern (2026-07-28) protocol eras | Implemented, tested with the SDK client in both eras |
+| Eight tools with strict input and output schemas: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order` | Implemented, tested; contract reconciled with R02 |
+| MCP auth: bearer only (eval and MCP tokens; Genie tokens), 401 with `WWW-Authenticate`, Origin check when present, per-token rate limit, 64 KiB body limit, 30 s timeout | Implemented, tested |
+| MCP error envelope (stable codes, `retryable`, `next_action`; nothing internal leaks) and the `tool_audit` trail (no payloads or secrets) | Implemented, tested |
+| MCP adversarial suite (18 scenarios, each verifying DB state) and MCP E2E script (`pnpm smoke:mcp`, 23 steps; not an official evaluation) | Implemented, runs in CI |
+| MCP Inspector 2.20.0 CLI: list, call, rejection, full order flow | Verified locally (CLI only) |
+| Genie MCP boundary: internal client, `place_order` hidden from the model, confirmation ids held in app code | Implemented, tested (no LLM yet) |
+| Password hashing at the OWASP scrypt minimum (N=2^17) with transparent upgrade of older hashes; `secretlint` secret scan in CI | Implemented, tested |
 | CI: typecheck, lint, format, migration drift check, unit and PostgreSQL integration tests, double seed, build, smoke tests, dataset checksum | Configured |
 
 ## Planned (see `docs/IMPLEMENTATION_PLAN.md`)
@@ -39,8 +47,8 @@ A food-ordering platform for the **India AI Open 2026** challenge. It has three 
 | Milestone | Scope |
 |---|---|
 | M1 | ✅ Done: see [docs/M1_DATA_AND_SAFETY.md](docs/M1_DATA_AND_SAFETY.md) |
-| M2 | ✅ Done (awaiting approval): see [docs/M2_COMMERCE_AND_CHECKOUT.md](docs/M2_COMMERCE_AND_CHECKOUT.md) |
-| M3 | MCP server: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`; verified with MCP Inspector |
+| M2 | ✅ Done: see [docs/M2_COMMERCE_AND_CHECKOUT.md](docs/M2_COMMERCE_AND_CHECKOUT.md) |
+| M3 | ✅ Done (awaiting approval): see [docs/M3_MCP_SERVER.md](docs/M3_MCP_SERVER.md). Deployment is still pending. |
 | M4 | Genie agent with a code-enforced consent gate and streaming tool trace |
 | M5 | Food-app UI: chat, cards, cart, approval, live tracking |
 | M6 | Evaluation suites (all 40 official intents, plus adversarial and reliability scenarios) |
@@ -53,7 +61,21 @@ curl -s -X POST https://<deployment>/api/eval/token -H 'content-type: applicatio
 # → {"token":"tg_…"}  (a fresh, isolated user each call)
 ```
 
-The token works as `Authorization: Bearer …` for the REST API now, and for `/mcp` from M3. No deployment URL is listed yet, because none has been verified.
+The token works as `Authorization: Bearer …` for the REST API and for the MCP endpoint `/mcp`. No organiser secret is needed. No deployment URL is listed yet, because none has been verified; locally, use `http://127.0.0.1:3000`.
+
+## Connecting an MCP client
+
+```bash
+npx @modelcontextprotocol/inspector@2.20.0 --cli http://127.0.0.1:3000/mcp --transport http \
+  --header "Authorization: Bearer $TOKEN" --method tools/list
+```
+
+Tested:
+- the official TypeScript SDK client (both protocol eras)
+- MCP Inspector 2.20.0 in CLI mode
+- raw JSON-RPC
+
+Claude Code, Cursor and Claude Desktop configurations are documented but **not tested**. Clients that support only OAuth cannot connect, because the server uses bearer tokens. The full guide and compatibility matrix are in [docs/M3_MCP_SERVER.md](docs/M3_MCP_SERVER.md).
 
 ## Quick start (local)
 
@@ -90,6 +112,7 @@ Details: [docs/DATASET.md](docs/DATASET.md).
 | [docs/DECISION_LOG.md](docs/DECISION_LOG.md) | Every decision with alternatives, including the M0 version corrections |
 | [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) | Milestones and acceptance criteria |
 | [docs/REQUIREMENTS_TRACEABILITY.md](docs/REQUIREMENTS_TRACEABILITY.md) | Requirement → design → test mapping |
+| [docs/M3_MCP_SERVER.md](docs/M3_MCP_SERVER.md) | MCP guide: transport, auth, tools, errors, security, clients, tests |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Local setup, commands, testing |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Render deployment, environment variables, migrations, ingestion |
 | [research/](research/) | R01 dataset audit and R02 technical research (contracts, security, evaluation strategy) |

@@ -8,7 +8,7 @@ import {
   randomOpaque,
   sha256,
 } from '../../../src/server/auth/crypto.js';
-import { hashPassword, verifyPassword } from '../../../src/server/auth/passwords.js';
+import { hashPassword, needsRehash, verifyPassword } from '../../../src/server/auth/passwords.js';
 import { RateLimiter } from '../../../src/server/auth/rate-limit.js';
 import { DomainError, throwViolations } from '../../../src/server/commerce/errors.js';
 import { CityInput, DietInput, inrToPaise } from '../../../src/server/commerce/inputs.js';
@@ -17,13 +17,15 @@ import {
   dueTransitions,
   scheduledAt,
 } from '../../../src/server/commerce/lifecycle.js';
+import { legacyHash } from '../../helpers/legacy-hash.js';
 
-describe('passwords (scrypt)', () => {
+describe('passwords (scrypt, N = 2^17: slow by design)', { timeout: 60_000 }, () => {
   it('hashes with a random salt and verifies only the right password', async () => {
     const a = await hashPassword('correct horse battery');
     const b = await hashPassword('correct horse battery');
     expect(a).not.toBe(b);
-    expect(a).toMatch(/^scrypt\$32768\$8\$1\$/);
+    expect(a).toMatch(/^scrypt\$131072\$8\$1\$/);
+    expect(needsRehash(a)).toBe(false);
     expect(await verifyPassword('correct horse battery', a)).toBe(true);
     expect(await verifyPassword('correct horse batterz', a)).toBe(false);
   });
@@ -40,6 +42,21 @@ describe('passwords (scrypt)', () => {
     ]) {
       expect(await verifyPassword('x'.repeat(12), bad)).toBe(false);
     }
+  });
+
+  it('still verifies M1/M2 hashes (N = 2^15) and marks them for upgrade', async () => {
+    const old = legacyHash('correct horse battery');
+    expect(await verifyPassword('correct horse battery', old)).toBe(true);
+    expect(await verifyPassword('correct horse batterz', old)).toBe(false);
+    expect(needsRehash(old)).toBe(true);
+  });
+
+  it('bounds concurrent derivations without deadlocking or mixing results', async () => {
+    const pw = Array.from({ length: 3 }, (_, i) => `password-number-${i}`);
+    const hashes = await Promise.all(pw.map((p) => hashPassword(p)));
+    const checks = await Promise.all(hashes.map((h, i) => verifyPassword(pw[i]!, h)));
+    expect(checks).toEqual([true, true, true]);
+    expect(await verifyPassword(pw[0]!, hashes[1]!)).toBe(false);
   });
 });
 

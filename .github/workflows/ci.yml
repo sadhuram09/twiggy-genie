@@ -16,7 +16,7 @@ jobs:
   checks:
     name: Typecheck, lint, test, build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16
@@ -43,6 +43,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm format:check
+      - name: Secret scan (secretlint 15, recommended rules)
+        run: pnpm scan:secrets
       - name: Migrations match the schema (no drift)
         run: |
           pnpm db:check
@@ -98,6 +100,16 @@ jobs:
           BASE_URL=http://127.0.0.1:3002 LIFECYCLE_TIMEOUT_S=90 pnpm -s smoke:backend
           # The server log must never contain bearer tokens, confirmation ids or password hashes.
           ! grep -E 'tg_[A-Za-z0-9_-]{20,}|cnf_[A-Za-z0-9_-]{20,}|scrypt\$' "$RUNNER_TEMP/server.log"
+          kill $!
+      - name: MCP end-to-end ordering flow (official SDK client over HTTP; not an official evaluation)
+        env:
+          DATABASE_URL: postgres://ci:ci@127.0.0.1:5432/twiggy_ci
+        run: |
+          NODE_ENV=production HOST=127.0.0.1 PORT=3003 SIM_TIME_SCALE=0.01 node dist/server/main.js > "$RUNNER_TEMP/mcp-server.log" 2>&1 &
+          for i in $(seq 1 40); do curl -fsS http://127.0.0.1:3003/readyz >/dev/null 2>&1 && break; sleep 0.5; done
+          BASE_URL=http://127.0.0.1:3003 pnpm -s smoke:mcp
+          BASE_URL=http://127.0.0.1:3003 MCP_NEGOTIATION=auto pnpm -s smoke:mcp
+          ! grep -E 'tg_[A-Za-z0-9_-]{20,}|cnf_[A-Za-z0-9_-]{20,}|scrypt\$' "$RUNNER_TEMP/mcp-server.log"
           kill $!
 
   dataset:

@@ -1,4 +1,7 @@
+import { eq } from 'drizzle-orm';
+
 import { CatalogNotReadyError } from '../catalog/service.js';
+import { carts } from '../db/schema.js';
 import type { Catalog } from '../domain/catalog.js';
 import { ETA_MODEL, estimateEta } from '../domain/eta.js';
 import type { DishSummaryDto, RestaurantSummaryDto } from '../domain/projections.js';
@@ -33,7 +36,34 @@ export class MenuService {
   async search(userId: string, input: SearchInput): Promise<SearchOutput> {
     const catalog = this.#catalog();
     const shopper = await loadShopper(this.deps.db.orm, userId, null);
-    return searchCatalog({ catalog, profile: shopper.profile, origin: originOf(shopper) }, input);
+    // An explicit spending limit stated for this order caps the per-dish price: a dish that
+    // alone exceeds it can never be ordered, so it is not offered (the cap only tightens).
+    const [cart] = await this.deps.db.orm
+      .select({ limitPaise: carts.explicitLimitPaise })
+      .from(carts)
+      .where(eq(carts.userId, userId));
+    const capInr =
+      cart?.limitPaise !== null && cart?.limitPaise !== undefined
+        ? Math.max(1, Math.floor(cart.limitPaise / 100))
+        : null;
+    const capped =
+      capInr !== null && (input.max_price_inr === undefined || input.max_price_inr > capInr);
+    const out = searchCatalog(
+      { catalog, profile: shopper.profile, origin: originOf(shopper) },
+      capped ? { ...input, max_price_inr: capInr } : input,
+    );
+    if (capInr !== null) {
+      out.notices.push(
+        `Your spending limit for this order is ₹${(cart!.limitPaise! / 100).toFixed(2)}; dishes above it are not shown.`,
+      );
+      if (out.empty_reason && capped) {
+        // Relaxing the price filter cannot get past the user's own limit; don't offer it.
+        out.empty_reason.relaxation_options = out.empty_reason.relaxation_options.filter(
+          (o) => o.filter !== 'max_price_inr',
+        );
+      }
+    }
+    return out;
   }
 
   async menu(userId: string, restaurantId: string, compatibleOnly: boolean): Promise<MenuDto> {
