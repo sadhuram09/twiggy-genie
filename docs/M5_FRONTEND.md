@@ -41,7 +41,7 @@ The food-ordering web app in `src/web`. It is React 19 and Vite 8, served by the
   - tracking SSE: owner-only, with event ids
   - the review-order path makes no model call; the over-budget approval precedes the final preview; owner-only
   - a silent model after a refusal is given the server's reason
-- **Browser (Playwright, `pnpm test:e2e`), 21 tests, run in CI.** They use the production build, the production server code (`src/server/start.ts`), seeded PostgreSQL, and a deterministic rule-based test model (`scripts/e2e/model.ts`); every tool call still goes through `/mcp`. Covered:
+- **Browser (Playwright, `pnpm test:e2e`), 19 tests, run in CI.** Two more tests capture screenshots and run only when `SCREENSHOT_DIR` is set. They use the production build, the production server code (`src/server/start.ts`), seeded PostgreSQL, and a deterministic rule-based test model (`scripts/e2e/model.ts`); every tool call still goes through `/mcp`. Covered:
   - quick start, register, sign in, wrong password, expired session
   - profile save
   - stream, trace and dish cards
