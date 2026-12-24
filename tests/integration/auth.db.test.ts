@@ -162,6 +162,43 @@ describe.skipIf(!testDatabaseUrl || !datasetAvailable)(
           'RATE_LIMITED',
         );
       });
+
+      it('caps new accounts per day across eval tokens and registrations', async () => {
+        const limits = {
+          ...generousLimits(),
+          accountsGlobalPerDay: new RateLimiter(1, 86_400_000),
+        };
+        const { createApp } = await import('../../src/server/app.js');
+        const { createLogger } = await import('../../src/server/logger.js');
+        const app = createApp({
+          logger: createLogger('error', () => undefined),
+          db: h.db,
+          api: {
+            services: h.services,
+            options: { limits, publicOrigin: null, trustProxy: false, secureCookies: false },
+          },
+        });
+        const evalToken = () =>
+          app.request('http://localhost/api/eval/token', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(DEFAULT_EVAL),
+          });
+        expect((await evalToken()).status).toBe(201);
+        expect((await evalToken()).status).toBe(429);
+        const register = await app.request('http://localhost/api/auth/register', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            email: 'cap@example.test',
+            password: 'long enough password',
+            city: 'Pune',
+            diet: 'veg',
+            allergens: [],
+          }),
+        });
+        expect(register.status).toBe(429);
+      });
     });
 
     describe('registration, login and sessions', () => {

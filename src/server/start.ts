@@ -119,7 +119,11 @@ export function startServer(opts: StartOptions = {}): void {
   purgeTimer.unref();
 
   const publicUrl = config.PUBLIC_URL ? new URL(config.PUBLIC_URL) : null;
-  const limits = defaultRateLimits(config.GENIE_TURNS_PER_HOUR, opts.registerPerIpPerHour);
+  const limits = defaultRateLimits(
+    config.GENIE_TURNS_PER_HOUR,
+    opts.registerPerIpPerHour,
+    config.ACCOUNTS_PER_DAY,
+  );
   const mcpHandler = services && db ? createMcpEndpoint({ api: services, db, logger }) : null;
 
   // Genie (M4): talks to this server's own /mcp over HTTP like any other MCP client.
@@ -180,6 +184,7 @@ export function startServer(opts: StartOptions = {}): void {
             limits,
             publicOrigin: publicUrl ? publicUrl.origin : null,
             trustProxy: config.TRUST_PROXY,
+            clientIpHeader: config.CLIENT_IP_HEADER ?? null,
             secureCookies: config.NODE_ENV === 'production' || publicUrl?.protocol === 'https:',
           },
         }

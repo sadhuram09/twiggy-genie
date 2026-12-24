@@ -61,13 +61,19 @@ export interface RateLimits {
   mcpPerToken: RateLimiter;
   /** Genie turns (chat messages and approvals) per user. */
   genieTurnsPerUser: RateLimiter;
+  /** New accounts (eval tokens + registrations) per day in total: bounds storage abuse. */
+  accountsGlobalPerDay: RateLimiter;
 }
 
 /**
  * Defaults. The evaluation endpoint allows 60 users/minute per client IP and 600/minute in
  * total: generous for an organiser's batch run, but it bounds automated account creation.
  */
-export function defaultRateLimits(genieTurnsPerHour = 60, registerPerIpPerHour = 20): RateLimits {
+export function defaultRateLimits(
+  genieTurnsPerHour = 60,
+  registerPerIpPerHour = 20,
+  accountsPerDay = 5_000,
+): RateLimits {
   const MIN = 60_000;
   return {
     evalTokenPerIp: new RateLimiter(60, MIN),
@@ -79,5 +85,6 @@ export function defaultRateLimits(genieTurnsPerHour = 60, registerPerIpPerHour =
     apiPerUser: new RateLimiter(300, MIN),
     mcpPerToken: new RateLimiter(300, MIN),
     genieTurnsPerUser: new RateLimiter(genieTurnsPerHour, 60 * MIN),
+    accountsGlobalPerDay: new RateLimiter(accountsPerDay, 24 * 60 * MIN),
   };
 }

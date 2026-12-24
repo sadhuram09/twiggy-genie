@@ -60,6 +60,7 @@ export function generousLimits(): RateLimits {
     apiPerUser: big(),
     mcpPerToken: big(),
     genieTurnsPerUser: big(),
+    accountsGlobalPerDay: big(),
   };
 }
 

@@ -14,6 +14,15 @@ describe('loadConfig', () => {
     expect(config.DATABASE_URL).toBeUndefined();
   });
 
+  it('defaults PUBLIC_URL to the Render external URL; an explicit value wins', () => {
+    const render = 'https://twiggy-genie-x1.onrender.com';
+    expect(loadConfig({ RENDER_EXTERNAL_URL: render }).PUBLIC_URL).toBe(render);
+    expect(
+      loadConfig({ RENDER_EXTERNAL_URL: render, PUBLIC_URL: 'https://example.org' }).PUBLIC_URL,
+    ).toBe('https://example.org');
+    expect(loadConfig({}).PUBLIC_URL).toBeUndefined();
+  });
+
   it('binds all interfaces in production unless HOST is set', () => {
     expect(loadConfig({ NODE_ENV: 'production' }).HOST).toBe('0.0.0.0');
     expect(loadConfig({ NODE_ENV: 'production', HOST: '127.0.0.1' }).HOST).toBe('127.0.0.1');

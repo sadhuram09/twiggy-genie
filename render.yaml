@@ -12,6 +12,7 @@ services:
     name: twiggy-genie
     runtime: node
     plan: free
+    region: singapore
     autoDeploy: false
     buildCommand: >-
       corepack enable pnpm && pnpm install --frozen-lockfile && pnpm dataset:fetch &&
@@ -32,10 +33,12 @@ services:
         value: gemini-3.5-flash-lite
       - key: GENIE_FALLBACK_MODEL
         value: gemini-3.1-flash-lite
+      # 512 MB instance: one scrypt derivation (~128 MiB) at a time.
+      - key: AUTH_HASH_CONCURRENCY
+        value: '1'
+      # PUBLIC_URL defaults to RENDER_EXTERNAL_URL (set by Render), so the origin always matches.
       # Secrets: entered in the Render dashboard, never committed.
       - key: DATABASE_URL
-        sync: false
-      - key: PUBLIC_URL
         sync: false
       - key: GOOGLE_GENERATIVE_AI_API_KEY
         sync: false

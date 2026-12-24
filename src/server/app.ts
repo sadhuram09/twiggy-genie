@@ -1,3 +1,4 @@
+import { proxyHeaderShape } from './http/client-ip.js';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -59,6 +60,20 @@ export function createApp({ logger, db, catalog, webDistDir, api, mcp }: AppDeps
       referrerPolicy: 'no-referrer',
     }),
   );
+
+  // Deployment diagnostics: the shape (never the values) of proxy headers on the first few
+  // requests, so the client-address source for rate limits can be checked on a real host.
+  let proxyShapesLeft = 5;
+  app.use('*', async (c, next) => {
+    if (proxyShapesLeft > 0 && c.req.path !== '/healthz') {
+      proxyShapesLeft -= 1;
+      logger.info(
+        'proxy headers',
+        proxyHeaderShape((n) => c.req.header(n)),
+      );
+    }
+    await next();
+  });
 
   // Access log: path only (query strings may carry secrets), never headers or bodies.
   app.use('*', async (c, next) => {

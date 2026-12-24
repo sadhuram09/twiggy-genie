@@ -6,6 +6,8 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
 
+import type { ClientIpOptions } from './client-ip.js';
+import { pickClientIp } from './client-ip.js';
 import type { RateLimiter, RateLimits } from '../auth/rate-limit.js';
 import type { AuthContext, AuthService } from '../auth/service.js';
 import { EvalTokenSchema, LoginSchema, RegisterSchema } from '../auth/service.js';
@@ -55,6 +57,8 @@ export interface ApiOptions {
   publicOrigin: string | null;
   /** Use the right-most X-Forwarded-For hop as the client IP (one trusted proxy, e.g. Render). */
   trustProxy: boolean;
+  /** Edge header holding the client address (with trustProxy), e.g. cf-connecting-ip. */
+  clientIpHeader?: string | null;
   /** Set the Secure attribute on the session cookie. */
   secureCookies: boolean;
   /** Server-side tick for the order-tracking stream (default 2000 ms). */
@@ -69,19 +73,14 @@ type Env = {
 
 const UNSAFE = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-function clientIp(c: Context, trustProxy: boolean): string {
-  if (trustProxy) {
-    const hops = (c.req.header('x-forwarded-for') ?? '')
-      .split(',')
-      .map((h) => h.trim())
-      .filter(Boolean);
-    if (hops.length > 0) return hops[hops.length - 1]!;
-  }
+function clientIp(c: Context, opts: ClientIpOptions): string {
+  let socket: string | undefined;
   try {
-    return getConnInfo(c).remote.address ?? 'unknown';
+    socket = getConnInfo(c).remote.address;
   } catch {
-    return 'unknown';
+    socket = undefined;
   }
+  return pickClientIp((n) => c.req.header(n), socket, opts);
 }
 
 function limit(c: Context, limiter: RateLimiter, key: string): void {
@@ -219,14 +218,19 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
     return ctx;
   };
   const uid = (c: Context<Env>) => c.get('auth').userId;
+  const ipOpts: ClientIpOptions = {
+    trustProxy: opts.trustProxy,
+    header: opts.clientIpHeader ?? null,
+  };
 
   // ─── Public ───────────────────────────────────────────────────────────────────────────
 
   /** Official evaluation contract: {diet, allergens, city, budget} → {token}. */
   api.post('/eval/token', async (c) => {
-    const ip = clientIp(c, opts.trustProxy);
-    limit(c, limits.evalTokenGlobal, 'global');
+    const ip = clientIp(c, ipOpts);
     limit(c, limits.evalTokenPerIp, ip);
+    limit(c, limits.evalTokenGlobal, 'global');
+    limit(c, limits.accountsGlobalPerDay, 'global');
     const input = parse(EvalTokenSchema, await readJson(c, { lenientType: true }));
     const issued = await services.auth.createEvaluationUser(input);
     return c.json({ token: issued.token }, 201);
@@ -234,7 +238,8 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
 
   api.post('/auth/register', async (c) => {
     assertSameOrigin(c);
-    limit(c, limits.registerPerIp, clientIp(c, opts.trustProxy));
+    limit(c, limits.registerPerIp, clientIp(c, ipOpts));
+    limit(c, limits.accountsGlobalPerDay, 'global');
     const input = parse(RegisterSchema, await readJson(c));
     const issued = await services.auth.register(input);
     setSession(c, issued.token, issued.expiresAt);
@@ -249,7 +254,7 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
 
   api.post('/auth/login', async (c) => {
     assertSameOrigin(c);
-    limit(c, limits.loginPerIp, clientIp(c, opts.trustProxy));
+    limit(c, limits.loginPerIp, clientIp(c, ipOpts));
     const input = parse(LoginSchema, await readJson(c));
     limit(c, limits.loginPerEmail, input.email);
     const issued = await services.auth.login(input);

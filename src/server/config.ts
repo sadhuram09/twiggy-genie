@@ -24,6 +24,15 @@ const EnvSchema = z
       .enum(['true', 'false'])
       .default('false')
       .transform((v) => v === 'true'),
+    /** With TRUST_PROXY: an edge header carrying the client address (e.g. cf-connecting-ip). */
+    CLIENT_IP_HEADER: z
+      .string()
+      .regex(/^[a-z0-9-]{1,40}$/)
+      .optional(),
+    /** Set by Render for web services; the default for PUBLIC_URL. */
+    RENDER_EXTERNAL_URL: z.url({ protocol: /^https$/ }).optional(),
+    /** New accounts per day in total (eval tokens + registrations). */
+    ACCOUNTS_PER_DAY: z.coerce.number().int().min(100).max(100_000).default(5_000),
     /** Lifecycle compression for the simulated delivery (0.1: 43 minutes → about 4.3). */
     SIM_TIME_SCALE: z.coerce.number().gt(0).max(1).default(0.1),
     CONFIRMATION_TTL_SECONDS: z.coerce.number().int().min(60).max(3_600).default(600),
@@ -71,6 +80,8 @@ const EnvSchema = z
   })
   .transform((env) => ({
     ...env,
+    // On Render the public HTTPS origin is known to the platform; an explicit value wins.
+    PUBLIC_URL: env.PUBLIC_URL ?? env.RENDER_EXTERNAL_URL,
     // Render (and most PaaS) require binding all interfaces; locally we stay on loopback.
     HOST: env.HOST ?? (env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1'),
   }));

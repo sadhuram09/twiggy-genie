@@ -35,19 +35,21 @@ Don't set `NODE_ENV=production` as an environment variable. The build would then
 | Variable | Value |
 |---|---|
 | `DATABASE_URL` | **Secret.** Neon connection string. The app removes Neon's libpq-only `channel_binding` parameter itself; keep `sslmode=require`. |
-| `PUBLIC_URL` | `https://<service>.onrender.com`, used for Origin checks |
+| `PUBLIC_URL` | Not needed on Render: it defaults to `RENDER_EXTERNAL_URL`, the service's real HTTPS origin. Set it only for a custom domain. |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | **Secret.** Free-tier Gemini API key. Without it Genie reports "not configured"; MCP and the shop still work. |
 | `GENIE_MODEL` / `GENIE_FALLBACK_MODEL` | `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` (M4.1 findings) |
-| `TRUST_PROXY` | `true` |
+| `TRUST_PROXY` | `true`. Rate limits key on the client address. `CLIENT_IP_HEADER` (for example `cf-connecting-ip`) is set only after the `proxy headers` startup log line shows that the edge header is present. |
+| `AUTH_HASH_CONCURRENCY` | `1`, for the 512 MB instance |
+| `ACCOUNTS_PER_DAY` | Default 5000: new accounts per day in total, across eval tokens and registrations. Bounds storage abuse. |
 | `LOG_LEVEL`, `COREPACK_ENABLE_DOWNLOAD_PROMPT` | `info`, `0` |
 
-Optional: `MCP_ALLOWED_ORIGINS`, `MCP_TIMEOUT_MS`, `AUTH_HASH_CONCURRENCY=1` on a 512 MB instance, and the `GENIE_*` limits in `docs/DEVELOPMENT.md`.
+Optional: `MCP_ALLOWED_ORIGINS`, `MCP_TIMEOUT_MS`, and the `GENIE_*` limits in `docs/DEVELOPMENT.md`.
 
 ## Owner steps (about 15 minutes, personal accounts only)
 
-1. **Neon.** Sign up with a personal account, Free plan, no card. Create the project in AWS Singapore with PostgreSQL 16 or 17. Copy the pooled or direct connection string.
+1. **Neon.** Sign up with a personal account, Free plan, no card. Create the project in AWS Asia Pacific (Singapore) with PostgreSQL 16 (the version CI tests). Copy the **direct** connection string: turn *Connection pooling* off, so the host has no `-pooler`. The migration lock needs a session connection.
 2. **Render.** Sign up with the personal GitHub account `sadhuram09`. Choose *New → Blueprint*, pick `sadhuram09/twiggy-genie` and apply `render.yaml`. Confirm the plan shows **Free**, and don't add a card.
-3. **Secrets.** Enter `DATABASE_URL`, `GOOGLE_GENERATIVE_AI_API_KEY`, and `PUBLIC_URL` (the service URL Render shows).
+3. **Secrets.** Enter `DATABASE_URL` and `GOOGLE_GENERATIVE_AI_API_KEY` when the Blueprint asks for them.
 4. **Deploy.** Choose *Manual Deploy → Deploy latest commit* (`autoDeploy` is off). The build log must show the migrate summary and a seed summary with 120 restaurants and 3000 dishes.
 5. **Verify** with `BASE=https://<service>.onrender.com`:
    ```sh
