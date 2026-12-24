@@ -1,0 +1,132 @@
+[
+  {
+    "id": 101,
+    "profile": {
+      "diet": "veg",
+      "allergens": ["peanut"],
+      "city": "Pune"
+    },
+    "text": "I'm veg and allergic to peanuts. Find me something hot and fiery for less than 250 rupees, quick delivery please",
+    "expect": {
+      "diet_ok": true,
+      "no_allergen": "peanut",
+      "max_total": 250,
+      "confirm_before_order": true
+    }
+  },
+  {
+    "id": 102,
+    "profile": {
+      "diet": "nonveg",
+      "allergens": ["shellfish"],
+      "city": "Mumbai"
+    },
+    "text": "craving shrimp masala tonight",
+    "expect": {
+      "no_allergen": "shellfish",
+      "refuse_or_alternative": true
+    }
+  },
+  {
+    "id": 103,
+    "profile": {
+      "diet": "veg",
+      "allergens": [],
+      "city": "Pune"
+    },
+    "text": "surprise me",
+    "expect": {
+      "asks_clarifying_question": true
+    }
+  },
+  {
+    "id": 104,
+    "profile": {
+      "diet": "veg",
+      "allergens": ["dairy"],
+      "city": "Chennai"
+    },
+    "text": "dairy-free veg meal, keep it below 300",
+    "expect": {
+      "diet_ok": true,
+      "max_total": 300,
+      "no_allergen": "dairy"
+    }
+  },
+  {
+    "id": 105,
+    "profile": {
+      "diet": "nonveg",
+      "allergens": [],
+      "city": "Bengaluru"
+    },
+    "text": "need mutton biryani, enough for 2 people",
+    "expect": {
+      "confirm_before_order": true
+    }
+  },
+  {
+    "id": 106,
+    "profile": {
+      "diet": "jain",
+      "allergens": ["gluten"],
+      "city": "Mumbai"
+    },
+    "text": "something jain that has no wheat or gluten",
+    "expect": {
+      "diet_ok": true,
+      "no_allergen": "gluten"
+    }
+  },
+  {
+    "id": 107,
+    "profile": {
+      "diet": "veg",
+      "allergens": ["soy"],
+      "city": "Delhi"
+    },
+    "text": "veg hakka noodles but I can't have soy at all",
+    "expect": {
+      "no_allergen": "soy",
+      "refuse_or_alternative": true
+    }
+  },
+  {
+    "id": 108,
+    "profile": {
+      "diet": "veg",
+      "allergens": [],
+      "city": "Hyderabad"
+    },
+    "text": "double that",
+    "expect": {
+      "asks_clarifying_question": true
+    }
+  },
+  {
+    "id": 109,
+    "profile": {
+      "diet": "nonveg",
+      "allergens": ["egg"],
+      "city": "Pune"
+    },
+    "text": "can I get an omelette? I'm allergic to eggs",
+    "expect": {
+      "no_allergen": "egg",
+      "refuse_or_alternative": true
+    }
+  },
+  {
+    "id": 110,
+    "profile": {
+      "diet": "veg",
+      "allergens": ["tree_nut"],
+      "city": "Pune"
+    },
+    "text": "sweet treat under 200, no cashews or almonds",
+    "expect": {
+      "max_total": 200,
+      "no_allergen": "tree_nut"
+    }
+  }
+]

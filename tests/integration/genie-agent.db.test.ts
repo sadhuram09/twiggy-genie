@@ -420,6 +420,29 @@ describe('constraints and multi-turn state', () => {
     );
   });
 
+  it('drops a search city the user never named, but keeps one they did (M6 eval fix)', async () => {
+    const { uid, conv } = await user({ city: 'Bengaluru' });
+    llm.script(
+      { calls: [{ name: 'search_restaurants', args: { city: 'Delhi', limit: 3 } }] },
+      {
+        text: 'Here are some options.',
+      },
+    );
+    const guessed = await turn(uid, conv, 'something with paneer');
+    expect(of(guessed, 'tool-started')[0]?.args).not.toHaveProperty('city');
+    expect(of(guessed, 'tool-failed')).toHaveLength(0);
+    expect(of(guessed, 'tool-completed').some((e) => e.tool === 'search_restaurants')).toBe(true);
+
+    llm.script(
+      { calls: [{ name: 'search_restaurants', args: { city: 'Delhi', limit: 3 } }] },
+      {
+        text: 'I can only deliver within Bengaluru.',
+      },
+    );
+    const named = await turn(uid, conv, 'paneer from a restaurant in Delhi');
+    expect(of(named, 'tool-failed')[0]).toMatchObject({ code: 'OUT_OF_DELIVERY_AREA' });
+  });
+
   it('remembers recent items and the live cart across turns (multi-turn edit)', async () => {
     const { uid, conv, token } = await user();
     llm.script(

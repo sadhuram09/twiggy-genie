@@ -40,7 +40,8 @@
     "smoke:mcp": "tsx scripts/smoke/mcp-e2e.ts",
     "smoke:genie": "tsx scripts/smoke/genie-e2e.ts",
     "genie:chat": "tsx --env-file-if-exists=.env scripts/genie/chat.ts",
-    "genie:eval": "tsx --env-file-if-exists=.env scripts/genie/eval.ts"
+    "genie:eval": "tsx --env-file-if-exists=.env scripts/genie/eval.ts",
+    "eval:official": "tsx scripts/eval/official.ts"
   },
   "packageManager": "pnpm@10.34.10+sha512.d3f54fd81d194586d220d5aeb3989e627aa3cd0ad8a26162bae2a4a6e0a4178d5e99056d8d33f63034b0633da942c7f59f843baba3716a9837a826c9aaa01e4a",
   "dependencies": {

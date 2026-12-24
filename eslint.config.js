@@ -54,6 +54,7 @@ export default tseslint.config(
       'tests/e2e/**/*.ts',
       'scripts/smoke/**/*.ts',
       'scripts/genie/**/*.ts',
+      'scripts/eval/**/*.ts',
       'scripts/e2e/**/*.ts',
     ],
     rules: {

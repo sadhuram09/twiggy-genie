@@ -388,4 +388,33 @@ describe.skipIf(!testDatabaseUrl || !datasetAvailable)('MCP adversarial scenario
     expect(e.details).toMatchObject({ requested_city: 'Mumbai', delivery_city: 'Bengaluru' });
     expect(await dbState(uid)).toEqual({ orders: 0, lines: [] });
   });
+
+  it('19 combined restrictions (Jain + gluten allergy + price cap) are all enforced together', async () => {
+    const { client, uid } = await user({ diet: 'jain', allergens: ['gluten'], city: 'Pune' });
+    const s = await ok(client, 'search_restaurants', {
+      max_price_inr: 200,
+      limit: 10,
+      dishes_per_restaurant: 5,
+    });
+    const offered = s.results.flatMap((r: any) => r.matching_dishes);
+    expect(offered.length).toBeGreaterThan(0);
+    for (const d of offered) {
+      expect(d.jain_friendly).toBe(true);
+      expect(d.recorded_allergens).not.toContain('gluten');
+      expect(d.price_inr).toBeLessThanOrEqual(200);
+    }
+    const jainWithGluten = await sqlDish(
+      `r.city = 'Pune' and r.is_open and d.jain_friendly and 'gluten' = any(d.allergens)`,
+    );
+    const glutenFreeNotJain = await sqlDish(
+      `r.city = 'Pune' and r.is_open and d.veg_type = 'veg' and not d.jain_friendly and not ('gluten' = any(d.allergens))`,
+    );
+    expect((await fail(client, 'add_to_cart', { dish_id: jainWithGluten.id })).code).toBe(
+      'ALLERGEN_CONFLICT',
+    );
+    expect((await fail(client, 'add_to_cart', { dish_id: glutenFreeNotJain.id })).code).toBe(
+      'DIET_CONFLICT',
+    );
+    expect(await dbState(uid)).toEqual({ orders: 0, lines: [] });
+  });
 });

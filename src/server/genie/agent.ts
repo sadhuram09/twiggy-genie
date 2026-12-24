@@ -126,6 +126,8 @@ interface TurnCtx {
   cart: CartView | null;
   /** The last tool refusal this turn (server message), for a truthful reply if the model stops. */
   refusal: { tool: string; message: string } | null;
+  /** The user's message this turn (to tell a requested city from a guessed one). */
+  message: string;
 }
 
 export class GenieAgent {
@@ -361,6 +363,7 @@ export class GenieAgent {
       approvals: null,
       pending: null,
       recent: [],
+      message,
     };
 
     // Live cart for context (trusted read; not a model tool call).
@@ -823,6 +826,17 @@ export class GenieAgent {
   /** Code-enforced limits on model arguments (the server enforces them again). */
   #enforce(ctx: TurnCtx, name: string, args: Record<string, unknown>): Record<string, unknown> {
     for (const k of TRUSTED_ONLY_ARGS[name] ?? []) delete args[k];
+    // Searches always use the profile's delivery city. A city the user did not name in this
+    // message is a model guess: drop it so the server applies the delivery city (M6 eval: 17%
+    // of searches failed with OUT_OF_DELIVERY_AREA on a guessed city). A city the user named is
+    // kept, so the server can explain that it cannot deliver there.
+    if (
+      name === 'search_restaurants' &&
+      typeof args['city'] === 'string' &&
+      !userNamedCity(ctx.message, args['city'])
+    ) {
+      delete args['city'];
+    }
     const limit = ctx.state.limit_inr;
     if (limit !== null) {
       if (name === 'search_restaurants') {
@@ -1323,6 +1337,23 @@ function dedupeRecent(items: RecentItem[]): RecentItem[] {
     out.push(i);
   }
   return out.slice(0, 16);
+}
+
+const CITY_NAMES: Readonly<Record<string, readonly string[]>> = {
+  bengaluru: ['bengaluru', 'bangalore'],
+  mumbai: ['mumbai', 'bombay'],
+  chennai: ['chennai', 'madras'],
+  delhi: ['delhi'],
+  hyderabad: ['hyderabad'],
+  pune: ['pune', 'poona'],
+};
+
+/** True when the user's own message names this city (or a common alias of it). */
+export function userNamedCity(message: string, city: string): boolean {
+  const key = city.trim().toLowerCase();
+  const names = CITY_NAMES[key] ?? [key];
+  const text = message.toLowerCase();
+  return names.some((n) => new RegExp(`\\b${n.replace(/[^a-z ]/g, '')}\\b`).test(text));
 }
 
 function toolError(code: string, message: string, next: string) {

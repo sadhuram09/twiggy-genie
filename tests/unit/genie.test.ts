@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { GenieEvent } from '../../src/shared/genie-events.js';
-import { modelSchema } from '../../src/server/genie/agent.js';
+import { modelSchema, userNamedCity } from '../../src/server/genie/agent.js';
 import { classifyReply, extractSpendingLimit } from '../../src/server/genie/approval.js';
 import { stripTrustedArgs } from '../../src/server/genie/mcp-client.js';
 import { classifyOutcome, prePolicy } from '../../src/server/genie/policy.js';
@@ -362,5 +362,18 @@ describe('explicit act requests (M4.1 eval S02 regression)', () => {
         /add_to_cart/,
       );
     }
+  });
+});
+
+describe('userNamedCity (guessed search city is dropped unless the user named it)', () => {
+  it('matches the city or a common alias as a word in the message', () => {
+    expect(userNamedCity('paneer in Delhi please', 'Delhi')).toBe(true);
+    expect(userNamedCity('anything from bangalore?', 'Bengaluru')).toBe(true);
+    expect(userNamedCity('Bombay style pav bhaji', 'Mumbai')).toBe(true);
+  });
+  it('does not match when the user never named it', () => {
+    expect(userNamedCity('chinese food, no soy', 'Bengaluru')).toBe(false);
+    expect(userNamedCity('punexyz', 'Pune')).toBe(false);
+    expect(userNamedCity('', 'Chennai')).toBe(false);
   });
 });
