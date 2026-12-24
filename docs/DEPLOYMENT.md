@@ -1,6 +1,21 @@
 # Deployment Guide
 
-> **Status (M5): not deployed.** Creating the hosting accounts requires the owner's personal Render and Neon sign-in, which this environment does not have. Everything else is prepared: `render.yaml` (free plan), the build/migrate/seed chain and the verification checklist below. Availability through 2027-01-31 is **not claimed** until it has been deployed and observed.
+> **Status (M5.1, 2026-12-24): deployed and verified remotely.** The app is live at https://twiggy-genie-knj8.onrender.com (Render Free, Singapore) with Neon Free PostgreSQL 18 (Singapore). Uptime is **not guaranteed**: the free tiers sleep, have monthly quotas and offer no SLA (see below).
+
+### Remote verification (2026-12-24, against the public HTTPS URL)
+
+| Check | Result |
+|---|---|
+| `/`, `/healthz`, `/readyz` | 200. Readiness reports database ok and catalogue ready. Security headers present (CSP, HSTS, nosniff, no-referrer, frame-ancestors none). |
+| `pnpm smoke:backend` | PASS, 11 steps. Includes the full simulated lifecycle at production speed (PLACED → DELIVERED), cross-user isolation and idempotent replay. |
+| `pnpm smoke:mcp`, legacy and 2026-07-28 eras | pass, 23 steps each. Covers all 8 tools, missing or invalid confirmation, replay, cross-user isolation, cancellation, budget and ₹2,000 approvals (independent), allergen, diet and closed-restaurant rejection, the hard spending limit, and a stale confirmation after a cart change. |
+| MCP Inspector 2.20.0 CLI | 8 tools with input and output schemas. Verified: search, a peanut dish rejected (`ALLERGEN_CONFLICT`, not retryable), SDK argument validation, add → preview → place → track, a malformed and an unknown confirmation id, cancel, and cancelling again is idempotent. |
+| Confirmation expiry | A preview, then `place_order` 671 s later by server time: `CONFIRMATION_EXPIRED`, and no order was created (`track_order`: no orders). |
+| Bearer and Origin | No token: 401 with `WWW-Authenticate: Bearer`. Invalid token: 401. Valid token with a foreign `Origin`: 403. |
+| `POST /api/eval/token` | 201 `{token}`. Invalid city or non-JSON body: 400 `VALIDATION_ERROR`. |
+| Real-Gemini browser flow (`pnpm test:e2e:live`) | Passed in 47.5 s: streaming, MCP trace, dish cards, cart quantity 2, preview, confirmation, order, live tracking. Dish names and prices in the model's reply matched the catalogue. |
+| Exposure | Paths such as `.env`, `.git/config`, the dataset files and source files all return the SPA shell (byte-identical to `/`), never the file. No debug routes. The JS, CSS and source map contain no keys, database host or password; the map lists only `src/web` files, which are public in the repository. |
+| Latency | Cold start after more than 15 minutes idle: 17.8 s for the first request. Warm: 0.17–0.43 s for `/healthz`, `/readyz` and `/`; 0.22 s for an eval token. |
 
 ## Topology (free staging, owner-approved: no paid plans, no card)
 

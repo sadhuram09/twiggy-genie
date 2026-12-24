@@ -3,10 +3,31 @@
 A food-ordering platform for the **India AI Open 2026** challenge. It has three parts:
 
 1. **Twiggy Commerce API**: profiles, restaurant search, menus, carts, checkout and order tracking over the official Twiggy dataset (120 restaurants, 3,000 dishes, six Indian cities).
-2. **Authenticated remote MCP server** (Streamable HTTP at `/mcp`) exposing eight ordering tools to any MCP client.
+2. **Authenticated remote MCP server** (Streamable HTTP at `/mcp`, bearer token required) exposing eight ordering tools. It is tested with the clients listed below.
 3. **Genie**, a conversational ordering agent that uses those same MCP tools. Diet, allergen, budget and explicit-confirmation guardrails are enforced in server code, not in prompts.
 
-> **Project status: M5 (web app, live tracking, staging prep), awaiting approval.** The commerce backend, the eight-tool MCP server, the Genie agent and the food-ordering web app are implemented and tested locally against real PostgreSQL. The tests include 19 Playwright browser tests in CI with a deterministic test model, and one real-Gemini browser flow, from ask to order to tracking, which passed on 2026-12-24 ([M5 doc](docs/M5_FRONTEND.md)). Genie was also verified live with `gemini-3.5-flash-lite`: 31/32 on 16 self-authored internal scenarios, not the official 40 intents ([M4 doc §21](docs/M4_GENIE_AGENT.md)). **No deployment exists yet.** Free Render + Neon staging is prepared but needs the owner's accounts ([DEPLOYMENT](docs/DEPLOYMENT.md)). The full evaluation suite comes in M6. Delivery is **simulated**.
+## Live deployment
+
+| | |
+|---|---|
+| Web app | https://twiggy-genie-knj8.onrender.com |
+| MCP endpoint | `https://twiggy-genie-knj8.onrender.com/mcp` (Streamable HTTP; `Authorization: Bearer <token>`) |
+| Evaluation token | `POST https://twiggy-genie-knj8.onrender.com/api/eval/token` with `{"diet","allergens","city","budget"}` → `{"token"}` |
+| Health | `/healthz` (process), `/readyz` (database and catalogue) |
+
+**Tested MCP clients** against the public endpoint on 2026-12-24:
+- the official MCP TypeScript SDK client 2.6.0, in both the legacy and the 2026-07-28 protocol eras (`pnpm smoke:mcp`, 23 steps each)
+- MCP Inspector 2.20.0 CLI: discovery, calls, rejections, the order flow and cancellation
+- Genie's own client
+
+Other clients are untested.
+
+**Hosting.** The app runs on Render's free plan with Neon's free PostgreSQL (version 18).
+- The service sleeps after 15 idle minutes, so the first request after a pause can take up to about a minute.
+- There is no uptime guarantee and no keep-alive pinging (see [DEPLOYMENT](docs/DEPLOYMENT.md)).
+- Orders and delivery are **simulated**.
+
+> **Project status: M5.1 (public deployment) verified; M6 not started.** The commerce backend, the eight-tool MCP server, the Genie agent and the food-ordering web app are implemented and tested locally against real PostgreSQL. The tests include 19 Playwright browser tests in CI with a deterministic test model, and one real-Gemini browser flow, from ask to order to tracking, which passed on 2026-12-24 ([M5 doc](docs/M5_FRONTEND.md)). Genie was also verified live with `gemini-3.5-flash-lite`: 31/32 on 16 self-authored internal scenarios, not the official 40 intents ([M4 doc §21](docs/M4_GENIE_AGENT.md)). **The app is deployed publicly** (above). The backend, MCP and real-Gemini browser flows were verified against that URL on 2026-12-24 ([DEPLOYMENT](docs/DEPLOYMENT.md)). The full evaluation suite comes in M6. Delivery is **simulated**.
 
 ## What works today (M0 – M5)
 
@@ -17,7 +38,7 @@ A food-ordering platform for the **India AI Open 2026** challenge. It has three 
 | Structured JSON logging with secret redaction (bearer tokens, `tg_` / `cnf_` ids, API keys, DSN passwords) | Implemented, tested |
 | Graceful shutdown on SIGTERM/SIGINT | Implemented, smoke-tested |
 | Hash-verified dataset download and extraction (`pnpm dataset:fetch`) | Implemented, tested |
-| PostgreSQL schema (16 tables, incl. `tool_audit`) with versioned Drizzle migrations; DB-level money, quantity, ownership, single-restaurant-cart and immutable-order-snapshot constraints | Implemented, tested on PostgreSQL 16 |
+| PostgreSQL schema (16 tables, incl. `tool_audit`) with versioned Drizzle migrations; DB-level money, quantity, ownership, single-restaurant-cart and immutable-order-snapshot constraints | Implemented, tested on PostgreSQL 16 (local) and 18 (CI, Neon production) |
 | Catalogue ingestion: checksum, strict validation, transactional idempotent upsert of 120 restaurants / 3,000 dishes (`pnpm db:seed`) | Implemented, tested (rerun: 0 changes) |
 | Deterministic rules: diet matrix, allergen normalisation (aliases, untracked allergens such as fish), exact paise money, explicit limit, default budget, separate ₹2,000 approval | Implemented, tested |
 | Central ETA model and deterministic search with no-result explanations | Implemented, tested |
@@ -36,7 +57,7 @@ A food-ordering platform for the **India AI Open 2026** challenge. It has three 
 | MCP auth: bearer only (eval and MCP tokens; Genie tokens), 401 with `WWW-Authenticate`, Origin check when present, per-token rate limit, 64 KiB body limit, 30 s timeout | Implemented, tested |
 | MCP error envelope (stable codes, `retryable`, `next_action`; nothing internal leaks) and the `tool_audit` trail (no payloads or secrets) | Implemented, tested |
 | MCP adversarial suite (18 scenarios, each verifying DB state) and MCP E2E script (`pnpm smoke:mcp`, 23 steps; not an official evaluation) | Implemented, runs in CI |
-| MCP Inspector 2.20.0 CLI: list, call, rejection, full order flow | Verified locally (CLI only) |
+| MCP Inspector 2.20.0 CLI: list, call, rejection, full order flow, cancellation | Verified locally and against the public endpoint (CLI only) |
 | Genie MCP boundary: internal client, `place_order` hidden from the model, confirmation ids held in app code | Implemented, tested (no LLM yet) |
 | Password hashing at the OWASP scrypt minimum (N=2^17) with transparent upgrade of older hashes; `secretlint` secret scan in CI | Implemented, tested |
 | **Genie agent** (AI SDK 7, Gemini primary, Groq fallback): talks to `/mcp` over HTTP with a per-turn Genie token; 7 tools offered to the model, without `place_order` or acknowledgement/replace flags | Implemented; mock-model tests + live Gemini run (31/32 internal scenarios) |
@@ -55,7 +76,7 @@ A food-ordering platform for the **India AI Open 2026** challenge. It has three 
 | M2 | ✅ Done: see [docs/M2_COMMERCE_AND_CHECKOUT.md](docs/M2_COMMERCE_AND_CHECKOUT.md) |
 | M3 | ✅ Done: see [docs/M3_MCP_SERVER.md](docs/M3_MCP_SERVER.md) |
 | M4 | ✅ Done (M4 + M4.1): see [docs/M4_GENIE_AGENT.md](docs/M4_GENIE_AGENT.md) |
-| M5 | Implemented, awaiting approval: see [docs/M5_FRONTEND.md](docs/M5_FRONTEND.md). Staging deployment needs the owner's accounts. |
+| M5 | ✅ Done: see [docs/M5_FRONTEND.md](docs/M5_FRONTEND.md). M5.1 public deployment on Render Free + Neon Free, verified remotely. |
 | M6 | Evaluation suites (all 40 official intents, plus adversarial and reliability scenarios) |
 
 ## Getting a test token
@@ -66,7 +87,7 @@ curl -s -X POST https://<deployment>/api/eval/token -H 'content-type: applicatio
 # → {"token":"tg_…"}  (a fresh, isolated user each call)
 ```
 
-The token works as `Authorization: Bearer …` for the REST API and for the MCP endpoint `/mcp`. No organiser secret is needed. No deployment URL is listed yet, because none has been verified; locally, use `http://127.0.0.1:3000`.
+The token works as `Authorization: Bearer …` for the REST API and for the MCP endpoint `/mcp`. No organiser secret is needed. The public deployment is `https://twiggy-genie-knj8.onrender.com`; locally, use `http://127.0.0.1:3000`.
 
 ## Connecting an MCP client
 

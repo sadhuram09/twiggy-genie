@@ -335,7 +335,7 @@ Local latency from `tool_audit` over 149 calls (mean / p95, ms): search 26/90, m
 
 ## 16. Limits and open items
 
-- **No deployment.** Remote reachability, TLS, latency and real-client behaviour over the internet are unverified. Deployment requires the owner's approval of a free host configuration.
+- **Deployment (M5.1, 2026-12-24).** The server is public at `https://twiggy-genie-knj8.onrender.com/mcp`. The SDK smoke test (both protocol eras) and the Inspector CLI flow pass against it over HTTPS. Other clients are untested.
 - **Not tested with Claude Desktop, Claude Code, Cursor or the Inspector web UI.**
 - **No OAuth.** Clients that require it cannot connect.
 - **The 30 s timeout returns 504 while the transaction may still commit.** Placement is idempotent, so a retry with the same confirmation id returns the same order, and the error tells the client to check state first.
