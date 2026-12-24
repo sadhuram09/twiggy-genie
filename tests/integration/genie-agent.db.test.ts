@@ -148,6 +148,11 @@ describe('final confirmation boundary', () => {
     const rows = await orders(uid);
     expect(rows).toHaveLength(1);
     expect(rows[0]?.id).toBe(placed?.order.order_id);
+    // The trusted placement reply is streamed too (M4.1 eval S08: it was stored but not sent).
+    const reply = of(second, 'text-delta')
+      .map((e) => e.text)
+      .join('');
+    expect(reply).toContain(placed?.order.order_id ?? 'missing');
 
     expect(llm.seenText()).not.toMatch(NO_SECRETS);
     expect(JSON.stringify([...first, ...second])).not.toMatch(NO_SECRETS);
@@ -279,7 +284,7 @@ describe('final confirmation boundary', () => {
   it('a model call to place_order cannot place anything', async () => {
     const { uid, conv } = await user();
     llm.script(
-      { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1 } }] },
+      { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1, mode: 'add' } }] },
       { calls: [{ name: 'place_order', args: { confirmation_id: `cnf_${'a'.repeat(43)}` } }] },
       { text: 'I could not do that.' },
     );
@@ -361,7 +366,7 @@ describe('other consequential operations', () => {
   it('switching restaurants never clears the cart silently', async () => {
     const { uid, conv, token } = await user();
     llm.script(
-      { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1 } }] },
+      { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1, mode: 'add' } }] },
       { text: 'Added.' },
     );
     await turn(uid, conv, 'test bowl');
@@ -499,6 +504,88 @@ describe('failures and limits', () => {
     expect(await g.store.isBusy(uid, conv)).toBe(false);
     llm.script({ text: 'Back again.' });
     expect(of(await turn(uid, conv, 'hello?'), 'done')).toHaveLength(1);
+  });
+
+  const withFallback = (fallback: ScriptedModel) =>
+    new GenieAgent({
+      store: g.store,
+      vault: new ConfirmationVault(),
+      mcpUrl: `${base.url}/mcp`,
+      issueToken: async (u) => {
+        const t = await h.services.auth.issueToken(u, 'genie');
+        return { token: t.token, tokenId: t.tokenId };
+      },
+      revokeToken: async (u, id) => {
+        await h.services.auth.revoke(u, id);
+      },
+      provider: {
+        provider: 'mock',
+        modelId: 'primary',
+        model: llm.model,
+        fallback: { modelId: 'fallback', model: fallback.model },
+      },
+      limits: DEFAULT_LIMITS,
+      logger: createLogger('error', () => undefined),
+    });
+
+  it('a rate-limited primary hands an untouched turn to the fallback model (M4.1 regression)', async () => {
+    const { uid, conv } = await user();
+    const fb = new ScriptedModel();
+    llm.script({ throws: 'You exceeded your current quota', status: 429 });
+    fb.script({ text: 'Hello from the fallback.' });
+    const events: GenieEvent[] = [];
+    await withFallback(fb).sendMessage(uid, conv, 'hello', (e) => events.push(e));
+    expect(of(events, 'error')).toHaveLength(0);
+    expect(fb.calls).toHaveLength(1);
+    expect(of(events, 'done')[0]?.usage?.model).toBe('fallback');
+  });
+
+  it('never retries on the fallback after a tool call, and reports RATE_LIMITED', async () => {
+    const { uid, conv, token } = await user();
+    const fb = new ScriptedModel();
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1, mode: 'add' } }] },
+      { throws: 'You exceeded your current quota', status: 429 },
+    );
+    fb.script({ text: 'should not run' });
+    const events: GenieEvent[] = [];
+    await withFallback(fb).sendMessage(uid, conv, 'add the cheap one', (e) => events.push(e));
+    expect(fb.calls).toHaveLength(0);
+    expect(of(events, 'error')[0]).toMatchObject({ code: 'RATE_LIMITED', recoverable: true });
+    const cart = await call(h, 'GET', '/api/cart', { token });
+    expect(cart.body.cart.lines.map((l: { quantity: number }) => l.quantity)).toEqual([1]);
+  });
+
+  it('a turn cut off by the step limit reports the real cart, not a generic apology (M4.1 eval S15)', async () => {
+    const { uid, conv } = await user();
+    const add = (q: number) => ({
+      calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: q, mode: 'set' } }],
+    });
+    // Every step calls a tool, so the model never gets to speak before the step limit.
+    llm.script(...Array.from({ length: DEFAULT_LIMITS.maxSteps }, (_, i) => add(i + 1)));
+    const events = await turn(uid, conv, 'keep adjusting');
+    const reply = of(events, 'text-delta')
+      .map((e) => e.text)
+      .join('');
+    expect(reply).not.toMatch(/could not produce/);
+    expect(reply).toMatch(
+      new RegExp(`${DEFAULT_LIMITS.maxSteps}× .*subtotal ₹${150 * DEFAULT_LIMITS.maxSteps}`),
+    );
+  });
+
+  it('a reply cut off by the provider after a cart change states the real cart (M4.1 eval S13)', async () => {
+    const { uid, conv } = await user();
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1, mode: 'add' } }] },
+      { throws: 'This model is currently experiencing high demand', status: 503 },
+    );
+    const events = await turn(uid, conv, 'add the cheap one');
+    expect(of(events, 'error')[0]?.code).toBe('PROVIDER_BUSY');
+    const reply = of(events, 'text-delta')
+      .map((e) => e.text)
+      .join('');
+    expect(reply).toMatch(/Your cart now has 1× .*subtotal ₹150/);
+    expect(reply).not.toMatch(/unchanged/);
   });
 
   it('times out a hanging model and rejects a concurrent message while busy', async () => {

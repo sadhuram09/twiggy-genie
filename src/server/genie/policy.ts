@@ -40,6 +40,9 @@ const QUANTITY_EDIT = /\b(make it|make that|change it to|set it to)\b/i;
 
 const FOODISH =
   /\b(biryani|pizza|burger|paneer|dosa|idli|thali|noodles?|rice|roll|curry|chicken|mutton|fish|egg|veg|dessert|sweet|cake|ice ?cream|chaat|momos?|pasta|sandwich|coffee|tea|drink|soup|salad|spicy|mild|breakfast|lunch|dinner|snack|cuisine|north indian|south indian|chinese|italian|bengali|mughlai|street food|healthy|cheap|under|budget|\d{2,5})\b/i;
+/** The user explicitly tells Genie to put something in the cart or to order/check out. */
+const EXPLICIT_ACT =
+  /\b(add|put|throw|get)\b[^.?!]{0,80}\b(cart|basket)\b|\b(add|order|get me|buy)\b[^.?!]{0,60}\b(and|then)\s+(check ?out|order|place)|\bcheck ?out\b/i;
 const VAGUE =
   /^(i'?m hungry|hungry|order (something|food|anything)|food|something to eat|suggest something|what should i eat)\W*$/i;
 
@@ -76,6 +79,12 @@ export function prePolicy(input: PolicyInput): PolicyDecision {
     return {
       category: 'C',
       hint: 'The request is open-ended. The profile already gives diet, allergens and city: do not ask for them. Search once and offer 2–3 concrete options, or ask one short question about cuisine or budget if a search would be meaningless.',
+    };
+  }
+  if (EXPLICIT_ACT.test(m)) {
+    return {
+      category: 'A',
+      hint: 'The user explicitly asked you to add to the cart (or to check out). If a search returns compatible dishes, pick the best match and call add_to_cart; do not ask "shall I add it?". Adding is reversible and nothing is ordered without the on-screen confirmation.',
     };
   }
   return { category: 'A', hint: null };

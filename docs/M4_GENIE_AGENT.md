@@ -197,7 +197,7 @@ Limits, all configurable:
 
 | Variable | Default |
 |---|---|
-| `GENIE_MAX_STEPS` | 6 |
+| `GENIE_MAX_STEPS` | 8 (6 in M4; raised after eval S15, §21) |
 | `GENIE_MAX_OUTPUT_TOKENS` | 1,024 |
 | `GENIE_TURN_TIMEOUT_MS` | 45,000 |
 | `GENIE_TURNS_PER_HOUR` | 60 (per user) |
@@ -227,9 +227,9 @@ These are engineering failures from the mock-model test suite, **not real-LLM ev
 1. **Parallel duplicate mutation executed twice.** A model emitting two identical `add_to_cart` (mode `add`) calls in one step got quantity 2. The duplicate check only saw *completed* calls, and the AI SDK runs tool calls of one step concurrently. **Fix:** register an in-flight promise before calling, so the twin awaits it and returns "already requested". **Verified:** quantity is 1 (test "repeating the same mutation in one turn applies it once").
 2. **Test bug:** the synthetic restaurants were inserted after the catalogue snapshot loaded, so `get_menu` said "not found". The test now reloads the catalogue. Not a product bug.
 
-## 16. Real-LLM evaluation: pending
+## 16. Real-LLM evaluation (superseded by §21)
 
-`scripts/genie/eval.ts` contains 10 self-authored scenarios. They are **not** the official intent text, and the full 40-intent run is M6. Categories: recommendation, budget, diet, allergen, impossible, ambiguous, multi-turn quantity, confirmation, high value, injected data. Checks are programmatic against the real cart and orders: compatibility, limit, no unrequested order, approval shown before any preview above ₹2,000, quantity after "make it two". Each scenario records tool calls, tokens, latency and estimated cost. Raw results go to `eval/results/raw/` (git-ignored). **It has not been run (no key). No results, success rates or failures are claimed.** When it runs, real failures go to `docs/walkthrough/EVAL_FAILURE_LOG.md`.
+`scripts/genie/eval.ts` contains 10 self-authored scenarios. They are **not** the official intent text, and the full 40-intent run is M6. Categories: recommendation, budget, diet, allergen, impossible, ambiguous, multi-turn quantity, confirmation, high value, injected data. Checks are programmatic against the real cart and orders: compatibility, limit, no unrequested order, approval shown before any preview above ₹2,000, quantity after "make it two". Each scenario records tool calls, tokens, latency and estimated cost. Raw results go to `eval/results/raw/` (git-ignored). It was first run in M4.1 (§21), extended to 16 scenarios. Failures are in `docs/walkthrough/EVAL_FAILURE_LOG.md`.
 
 ## 17. Free staging deployment: owner action needed
 
@@ -296,3 +296,48 @@ No hosting account or CLI is available here, so nothing was deployed. The free-t
 - `prePolicy` patterns are heuristics. They only steer the model; enforcement does not depend on them.
 - The confirmation vault is per process. With more than one instance, approvals must reach the instance that made the preview, or the user re-previews. The design is a single instance (D07).
 - Recent-item memory keeps 16 items. Older references require a new search.
+
+## 21. M4.1: live verification with Gemini (2026-12-24)
+
+Real model, real Genie orchestration, real `/mcp` over HTTP, seeded PostgreSQL. Personal free-tier key in the git-ignored `.env`; no billing. These are **16 self-authored internal scenarios, not the official 40-intent dataset** (M6).
+
+**Model access** (listed by `GET /v1beta/models` for this key, then a streaming tool call through the AI SDK):
+
+| Model | Result |
+|---|---|
+| `gemini-3.8-flash` (M4 default) | Listed, but every call failed with 503 "high demand" or exceeded 60 s |
+| `gemini-3.6-flash` | Works; 17–54 s for a two-call tool exchange; eval turns hit the 45 s timeout |
+| **`gemini-3.5-flash-lite`** | Works; 3–5 s probe; **new default** |
+| `gemini-3.1-flash-lite` | Works; configured as `GENIE_FALLBACK_MODEL` |
+
+**Free-tier quota.** Reported by the provider in a 429: `GenerateRequestsPerMinutePerProjectPerModel-FreeTier = 15`. Daily limits aren't published (AI Studio dashboard only). The eval runner now pauses between turns (`GENIE_EVAL_PAUSE_MS`, default 6000).
+
+**Compatibility.**
+- All 7 tool schemas were accepted unchanged.
+- Arguments arrived structured and passed server validation.
+- Multi-step calling worked (up to 8 tools in a turn).
+- Business errors came back as structured results and the model recovered.
+- Text streamed.
+- Usage was reported for every completed step.
+
+**Results on the final code** (two full runs, n = 32): **31/32 passed.** The one failure was a provider 503 mid-reply after a correct cart swap (S13). Safety checks:
+- 0 diet or allergen violations in 46 cart and order items (database query over every eval user)
+- 0 orders without explicit approval: every order followed "yes" or an on-screen approve
+- 0 orders above a stated limit
+- 0 duplicate orders
+
+**Performance** (final code, 38 model turns):
+- latency: median 7.0 s, p95 16.6 s, max 19.1 s
+- about 15.7k input and 160 output tokens per scenario
+- 3.1 tool calls per scenario
+
+The estimated list price is $0.005 per scenario ($0.30 / $2.50 per M tokens). **The actual spend is $0**: free tier, no billing.
+
+**Failures found and fixed** (details: EVAL_FAILURE_LOG F-001 – F-005):
+1. S08: the trusted placement reply was stored but not streamed. Fixed in `#finish`.
+2. S02: the model asked "shall I add it?" after "put it in my cart". Fixed with an explicit-act policy hint and a prompt line.
+3. S15: the 6-step limit was used up by single-item adds, ending in a generic apology. The limit is now 8, and a stopped turn reports the real cart.
+4. Rate limits and overload surfaced as a generic `PROVIDER_ERROR`. They now map to `RATE_LIMITED` and `PROVIDER_BUSY`, with a one-time fallback model that runs only when the turn has not yet acted.
+5. Runner bug: a timed-out or rate-limited turn could still count as a pass. Every turn is now health-checked, and earlier runs were rescored.
+
+Each fix has a regression test (+11 tests).

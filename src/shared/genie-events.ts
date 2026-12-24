@@ -73,6 +73,8 @@ export const UsageView = z.object({
   input_tokens: z.number().int().nullable(),
   output_tokens: z.number().int().nullable(),
   tool_calls: z.number().int(),
+  /** Completed model requests in the turn (steps). */
+  model_calls: z.number().int(),
   provider_ms: z.number().int(),
   total_ms: z.number().int(),
   /** Estimate from documented list prices; null when no price is known. */

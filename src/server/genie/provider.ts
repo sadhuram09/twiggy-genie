@@ -15,18 +15,29 @@ import type { Config } from '../config.js';
  * never logged, returned or stored.
  */
 
-export const DEFAULT_GOOGLE_MODEL = 'gemini-3.8-flash';
+/**
+ * Verified live on 2026-12-24 (M4.1): streaming, tool calls and usage work and latency is
+ * 3–10 s per turn. gemini-3.8-flash was listed for the key but answered 503 "high demand" on
+ * every attempt that day; gemini-3.6-flash worked but took 17–54 s for two model calls.
+ */
+export const DEFAULT_GOOGLE_MODEL = 'gemini-3.5-flash-lite';
 
 export interface GenieProvider {
   provider: 'google' | 'groq' | 'mock';
   modelId: string;
   model: LanguageModel;
+  /**
+   * Same-provider model tried once when the primary is rate-limited or overloaded and the turn
+   * has not produced any text or tool call yet (so nothing can have happened twice).
+   */
+  fallback?: { modelId: string; model: LanguageModel };
 }
 
 export type ProviderResolution = { ok: true; value: GenieProvider } | { ok: false; reason: string };
 
 export function resolveProvider(
-  config: Pick<Config, 'GENIE_PROVIDER' | 'GENIE_MODEL'>,
+  config: Pick<Config, 'GENIE_PROVIDER' | 'GENIE_MODEL'> &
+    Partial<Pick<Config, 'GENIE_FALLBACK_MODEL'>>,
   env: NodeJS.ProcessEnv = process.env,
 ): ProviderResolution {
   const googleKey = env['GOOGLE_GENERATIVE_AI_API_KEY']?.trim();
@@ -44,14 +55,29 @@ export function resolveProvider(
       return { ok: false, reason: 'GENIE_PROVIDER=google needs GOOGLE_GENERATIVE_AI_API_KEY.' };
     const modelId = config.GENIE_MODEL ?? DEFAULT_GOOGLE_MODEL;
     const google = createGoogleGenerativeAI({ apiKey: googleKey });
-    return { ok: true, value: { provider: 'google', modelId, model: google(modelId) } };
+    const fb = config.GENIE_FALLBACK_MODEL;
+    return {
+      ok: true,
+      value: {
+        provider: 'google',
+        modelId,
+        model: google(modelId),
+        ...(fb && fb !== modelId ? { fallback: { modelId: fb, model: google(fb) } } : {}),
+      },
+    };
   }
   if (!groqKey) return { ok: false, reason: 'GENIE_PROVIDER=groq needs GROQ_API_KEY.' };
   if (!config.GENIE_MODEL) return { ok: false, reason: 'GENIE_PROVIDER=groq needs GENIE_MODEL.' };
   const groq = createGroq({ apiKey: groqKey });
+  const fb = config.GENIE_FALLBACK_MODEL;
   return {
     ok: true,
-    value: { provider: 'groq', modelId: config.GENIE_MODEL, model: groq(config.GENIE_MODEL) },
+    value: {
+      provider: 'groq',
+      modelId: config.GENIE_MODEL,
+      model: groq(config.GENIE_MODEL),
+      ...(fb && fb !== config.GENIE_MODEL ? { fallback: { modelId: fb, model: groq(fb) } } : {}),
+    },
   };
 }
 
@@ -75,7 +101,65 @@ const PRICES: Record<string, Price[]> = {
     { inputPerM: 0.75, outputPerM: 3.75 },
     { inputPerM: 1.5, outputPerM: 7.5, from: '2027-01-01' },
   ],
+  'gemini-3.5-flash-lite': [{ inputPerM: 0.3, outputPerM: 2.5 }],
 };
+
+/**
+ * Maps a provider failure to a stable, user-safe code. Rate limits (429) and overload (503) are
+ * distinguished so the UI can say "try again in a minute"; the log detail carries the provider's
+ * quota id and retry delay when it reports them (never request data or the key).
+ */
+export function classifyProviderError(error: unknown): {
+  code: 'RATE_LIMITED' | 'PROVIDER_BUSY' | 'PROVIDER_ERROR';
+  message: string;
+  detail: Record<string, unknown>;
+} {
+  const inner = innermost(error);
+  const status = numberField(inner, 'statusCode');
+  const text = inner instanceof Error ? inner.message : '';
+  const body = stringField(inner, 'responseBody') ?? '';
+  const detail: Record<string, unknown> = { status: status ?? null };
+  const quota = /"quotaId":\s*"([^"]{1,120})"/.exec(body)?.[1];
+  const value = /"quotaValue":\s*"?(\d{1,12})/.exec(body)?.[1];
+  const retry = /"retryDelay":\s*"(\d{1,6})s"/.exec(body)?.[1];
+  if (quota) detail['quota_id'] = quota;
+  if (value) detail['quota_value'] = Number(value);
+  if (retry) detail['retry_after_s'] = Number(retry);
+  if (status === 429 || /exceeded your current quota|rate limit/i.test(text)) {
+    return {
+      code: 'RATE_LIMITED',
+      message: 'The AI provider is rate-limiting requests right now. Please try again in a minute.',
+      detail,
+    };
+  }
+  if (status === 503 || /high demand|overloaded|unavailable/i.test(text)) {
+    return {
+      code: 'PROVIDER_BUSY',
+      message: 'The AI model is overloaded right now. Please try again shortly.',
+      detail,
+    };
+  }
+  return { code: 'PROVIDER_ERROR', message: 'The language model returned an error.', detail };
+}
+
+function innermost(error: unknown): unknown {
+  let e: unknown = error;
+  for (let i = 0; i < 4 && e && typeof e === 'object'; i++) {
+    const next =
+      (e as { lastError?: unknown; cause?: unknown }).lastError ?? (e as { cause?: unknown }).cause;
+    if (!next || numberField(e, 'statusCode') !== undefined) break;
+    e = next;
+  }
+  return e;
+}
+function numberField(o: unknown, k: string): number | undefined {
+  const v = o && typeof o === 'object' ? (o as Record<string, unknown>)[k] : undefined;
+  return typeof v === 'number' ? v : undefined;
+}
+function stringField(o: unknown, k: string): string | undefined {
+  const v = o && typeof o === 'object' ? (o as Record<string, unknown>)[k] : undefined;
+  return typeof v === 'string' ? v : undefined;
+}
 
 export function estimateCostUsd(
   modelId: string,

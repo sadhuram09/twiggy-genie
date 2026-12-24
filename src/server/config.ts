@@ -55,9 +55,14 @@ const EnvSchema = z
       .string()
       .regex(/^[A-Za-z0-9._:/-]{1,100}$/)
       .optional(),
+    /** Same-provider model used only when the primary is rate-limited or overloaded before acting. */
+    GENIE_FALLBACK_MODEL: z
+      .string()
+      .regex(/^[A-Za-z0-9._:/-]{1,100}$/)
+      .optional(),
     /** MCP endpoint Genie connects to; defaults to this server's own loopback /mcp. */
     GENIE_MCP_URL: z.url({ protocol: /^https?$/ }).optional(),
-    GENIE_MAX_STEPS: z.coerce.number().int().min(1).max(12).default(6),
+    GENIE_MAX_STEPS: z.coerce.number().int().min(1).max(12).default(8),
     GENIE_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(128).max(8_192).default(1_024),
     GENIE_TURN_TIMEOUT_MS: z.coerce.number().int().min(5_000).max(120_000).default(45_000),
     /** Per-user Genie turns per hour (each turn may make several model calls). */

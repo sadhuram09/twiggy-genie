@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { ModelMessage, ToolSet } from 'ai';
 import { hasToolCall, isStepCount, jsonSchema, streamText, tool } from 'ai';
 
-import type { GenieEvent, PolicyCategory, UsageView } from '../../shared/genie-events.js';
+import type { CartView, GenieEvent, PolicyCategory, UsageView } from '../../shared/genie-events.js';
 import { GenieEvent as GenieEventSchema } from '../../shared/genie-events.js';
 import { DomainError } from '../commerce/errors.js';
 import type { Logger } from '../logger.js';
@@ -14,7 +14,7 @@ import { GenieMcpSession, TRUSTED_ONLY_ARGS } from './mcp-client.js';
 import { classifyOutcome, prePolicy } from './policy.js';
 import { SYSTEM_PROMPT, turnContext } from './prompt.js';
 import type { GenieProvider } from './provider.js';
-import { estimateCostUsd } from './provider.js';
+import { classifyProviderError, estimateCostUsd } from './provider.js';
 import type { GenieState, PendingAction, RecentItem } from './state.js';
 import type { ConversationStore, LockedConversation } from './store.js';
 import { MAX_MESSAGE_CHARS } from './store.js';
@@ -58,7 +58,7 @@ export interface GenieLimits {
 }
 
 export const DEFAULT_LIMITS: GenieLimits = {
-  maxSteps: 6,
+  maxSteps: 8,
   maxOutputTokens: 1_024,
   turnTimeoutMs: 45_000,
   maxToolCalls: 10,
@@ -121,6 +121,8 @@ interface TurnCtx {
   approvals: { data: Record<string, unknown>; maxTotal: number | null } | null;
   pending: PendingAction | null;
   recent: RecentItem[];
+  /** Latest cart seen this turn (from tool results), for a truthful summary if the model stops. */
+  cart: CartView | null;
 }
 
 export class GenieAgent {
@@ -278,6 +280,7 @@ export class GenieAgent {
       toolCalls: 0,
       toolMs: 0,
       mutated: false,
+      cart: null,
       safetyRejection: false,
       emptySearch: false,
       searchResults: 0,
@@ -319,47 +322,87 @@ export class GenieAgent {
     const abortSignal = clientSignal ? AbortSignal.any([clientSignal, timeout]) : timeout;
     const llmStarted = performance.now();
     let text = '';
-    let inputTokens: number | null = null;
-    let outputTokens: number | null = null;
-    let failure: { code: string; message: string } | null = null;
+    let inputTokens: number | null = 0;
+    let outputTokens: number | null = 0;
+    let modelCalls = 0;
+    let failure = null as { code: string; message: string } | null; // set inside attempt()
 
-    try {
-      const result = streamText({
-        model: provider.model,
-        instructions: SYSTEM_PROMPT + turnContext(state, cartSummary, pre.hint),
-        messages,
-        tools: this.#tools(ctx),
-        stopWhen: [isStepCount(this.deps.limits.maxSteps), hasToolCall('preview_order')],
-        maxOutputTokens: this.deps.limits.maxOutputTokens,
-        maxRetries: 1,
-        temperature: 0.2,
-        abortSignal,
-      });
-      for await (const part of result.fullStream) {
-        if (part.type === 'text-delta') {
-          text += part.text;
-          emit({ type: 'text-delta', text: part.text });
-        } else if (part.type === 'error') {
-          failure = { code: 'PROVIDER_ERROR', message: 'The language model returned an error.' };
-          this.deps.logger.warn('genie provider error', { error: describe(part.error) });
-        } else if (part.type === 'abort') {
+    let active = { modelId: provider.modelId, model: provider.model };
+    const attempt = async (): Promise<void> => {
+      failure = null;
+      try {
+        const result = streamText({
+          model: active.model,
+          instructions: SYSTEM_PROMPT + turnContext(state, cartSummary, pre.hint),
+          messages,
+          tools: this.#tools(ctx),
+          stopWhen: [isStepCount(this.deps.limits.maxSteps), hasToolCall('preview_order')],
+          maxOutputTokens: this.deps.limits.maxOutputTokens,
+          maxRetries: 1,
+          temperature: 0.2,
+          abortSignal,
+        });
+        for await (const part of result.fullStream) {
+          if (part.type === 'text-delta') {
+            text += part.text;
+            emit({ type: 'text-delta', text: part.text });
+          } else if (part.type === 'error') {
+            const f = classifyProviderError(part.error);
+            failure = { code: f.code, message: f.message };
+            this.deps.logger.warn('genie provider error', {
+              model: active.modelId,
+              code: f.code,
+              ...f.detail,
+              error: describe(part.error),
+            });
+          } else if (part.type === 'abort') {
+            failure = timeout.aborted
+              ? { code: 'TIMEOUT', message: 'Genie took too long to answer.' }
+              : { code: 'CANCELLED', message: 'The request was stopped.' };
+          } else if (part.type === 'finish-step') {
+            // Summed per completed model call, so a turn cut short still reports what the
+            // provider actually counted; a step without reported usage makes the total unknown.
+            modelCalls++;
+            const i = part.usage.inputTokens;
+            const o = part.usage.outputTokens;
+            inputTokens = i === undefined || inputTokens === null ? null : inputTokens + i;
+            outputTokens = o === undefined || outputTokens === null ? null : outputTokens + o;
+          }
+        }
+      } catch (error) {
+        if (abortSignal.aborted) {
           failure = timeout.aborted
             ? { code: 'TIMEOUT', message: 'Genie took too long to answer.' }
             : { code: 'CANCELLED', message: 'The request was stopped.' };
-        } else if (part.type === 'finish') {
-          inputTokens = part.totalUsage.inputTokens ?? null;
-          outputTokens = part.totalUsage.outputTokens ?? null;
+        } else {
+          const f = classifyProviderError(error);
+          failure = { code: f.code, message: f.message };
+          this.deps.logger.warn('genie provider failure', {
+            model: active.modelId,
+            code: f.code,
+            ...f.detail,
+            error: describe(error),
+          });
         }
       }
-    } catch (error) {
-      failure = abortSignal.aborted
-        ? timeout.aborted
-          ? { code: 'TIMEOUT', message: 'Genie took too long to answer.' }
-          : { code: 'CANCELLED', message: 'The request was stopped.' }
-        : { code: 'PROVIDER_ERROR', message: 'The language model could not be reached.' };
-      this.deps.logger.warn('genie provider failure', { error: describe(error) });
+    };
+    await attempt();
+    // One fallback attempt, only if nothing has been said or done yet in this turn.
+    const busy = (f: { code: string } | null): boolean =>
+      f !== null && (f.code === 'RATE_LIMITED' || f.code === 'PROVIDER_BUSY');
+    if (busy(failure) && provider.fallback && ctx.toolCalls === 0 && text.length === 0) {
+      this.deps.logger.info('genie using fallback model', {
+        from: active.modelId,
+        to: provider.fallback.modelId,
+      });
+      active = provider.fallback;
+      await attempt();
     }
     const llmMs = Math.round(performance.now() - llmStarted);
+    if (modelCalls === 0) {
+      inputTokens = null; // nothing was reported (never estimated)
+      outputTokens = null;
+    }
 
     // Trusted post-processing: create the pending action the user must approve.
     let suffix = '';
@@ -386,14 +429,31 @@ export class GenieAgent {
       suffix +=
         '\n\n(Note: nothing has been ordered in this message. Orders are placed only after you confirm the preview.)';
     }
+    const cartNow =
+      ctx.mutated && ctx.cart
+        ? ctx.cart.lines.length === 0
+          ? 'Your cart is now empty.'
+          : `Your cart now has ${ctx.cart.lines
+              .map((l) => `${l.quantity}× ${l.name}`)
+              .join(', ')} (subtotal ₹${ctx.cart.subtotal_inr}).`
+        : null;
     if (failure) {
       emit({ type: 'error', code: failure.code, message: failure.message, recoverable: true });
-      if (text.trim().length === 0) {
+      if (cartNow) {
+        // The reply was cut off after the cart changed: state the real result (trusted view).
+        const note = `${text.trim() ? '\n\n' : ''}(${failure.message} ${cartNow})`;
+        text += note;
+        emit({ type: 'text-delta', text: note });
+      } else if (text.trim().length === 0) {
         text = `${failure.message} Your cart is unchanged unless a step above says otherwise; please try again.`;
         emit({ type: 'text-delta', text });
       }
     } else if (text.trim().length === 0 && suffix.length === 0) {
-      text = 'Sorry, I could not produce an answer. Please rephrase or try again.';
+      // The model stopped without words (usually the step limit). Say what really happened,
+      // from the trusted cart view, instead of a generic apology.
+      text = cartNow
+        ? `${cartNow} Say "check out" when you want to see the final total.`
+        : 'Sorry, I could not produce an answer. Please rephrase or try again.';
       emit({ type: 'text-delta', text });
     }
     if (suffix) emit({ type: 'text-delta', text: suffix });
@@ -415,20 +475,16 @@ export class GenieAgent {
     });
     const usage: UsageView = {
       provider: provider.provider,
-      model: provider.modelId,
+      model: active.modelId,
       input_tokens: inputTokens,
       output_tokens: outputTokens,
       tool_calls: ctx.toolCalls,
+      model_calls: modelCalls,
       provider_ms: Math.max(0, llmMs - Math.round(ctx.toolMs)),
       total_ms: Math.round(performance.now() - started),
-      estimated_cost_usd: estimateCostUsd(
-        provider.modelId,
-        inputTokens,
-        outputTokens,
-        this.#clock(),
-      ),
+      estimated_cost_usd: estimateCostUsd(active.modelId, inputTokens, outputTokens, this.#clock()),
     };
-    await this.#finish(conv, state, text + suffix, policy, usage, turnId, emit, started);
+    await this.#finish(conv, state, text + suffix, policy, usage, turnId, emit, started, true);
   }
 
   /** The model's tool set: 7 MCP tools with trusted-only arguments removed from the schemas. */
@@ -571,7 +627,10 @@ export class GenieAgent {
       case 'add_to_cart':
       case 'view_cart': {
         const view = cartView(data);
-        if (view) ctx.emit({ type: 'cart-updated', cart: view });
+        if (view) {
+          ctx.cart = view;
+          ctx.emit({ type: 'cart-updated', cart: view });
+        }
         ctx.state.cart_version = cartVersionOf(data);
         if (name === 'add_to_cart') {
           ctx.mutated = true;
@@ -1114,7 +1173,11 @@ export class GenieAgent {
     turnId: string,
     emit: Emit,
     started: number,
+    streamed = false,
   ): Promise<void> {
+    // Trusted-path replies (placement, decline, approvals, cancel/replace, unavailable) were not
+    // streamed by a model: send them now so every turn shows a reply, not just its events.
+    if (!streamed && text.trim()) emit({ type: 'text-delta', text: text.trim() });
     await this.deps.store.appendAssistant(conv, text.trim() || '…', {
       policy,
       model: usage?.model ?? null,

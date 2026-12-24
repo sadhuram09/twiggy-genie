@@ -17,7 +17,7 @@ export interface ToolCallSpec {
 export type StepResult =
   | { text: string; calls?: undefined }
   | { calls: ToolCallSpec[]; text?: string }
-  | { throws: string }
+  | { throws: string; status?: number }
   | { hang: true };
 export type Step = StepResult | ((call: RecordedCall) => StepResult);
 
@@ -50,7 +50,9 @@ export class ScriptedModel {
       this.calls.push(call);
       const next = this.#queue.shift() ?? { text: 'OK.' };
       const step = typeof next === 'function' ? next(call) : next;
-      if ('throws' in step) throw new Error(step.throws);
+      if ('throws' in step) {
+        throw Object.assign(new Error(step.throws), step.status ? { statusCode: step.status } : {});
+      }
       if ('hang' in step) {
         const signal = options.abortSignal;
         await new Promise<void>((_, reject) => {

@@ -6,7 +6,7 @@ A food-ordering platform for the **India AI Open 2026** challenge. It has three 
 2. **Authenticated remote MCP server** (Streamable HTTP at `/mcp`) exposing eight ordering tools to any MCP client.
 3. **Genie**, a conversational ordering agent that uses those same MCP tools. Diet, allergen, budget and explicit-confirmation guardrails are enforced in server code, not in prompts.
 
-> **Project status: M4 (Genie agent), awaiting approval.** The commerce backend, the eight-tool MCP server and the Genie agent are implemented and tested locally against real PostgreSQL. Genie's orchestration and approval boundary are tested with a deterministic mock model over the real `/mcp`. **Not yet verified with a real LLM:** no provider key was available, so Gemini behaviour, latency and cost are unmeasured. **Not implemented yet:** the food-app UI (M5) and the full evaluation suite (M6). **No deployment exists yet.** Delivery is **simulated**. This README does not claim any deployment, evaluation score or client compatibility that hasn't been demonstrated.
+> **Project status: M4 (Genie agent), awaiting approval.** The commerce backend, the eight-tool MCP server and the Genie agent are implemented and tested locally against real PostgreSQL. Genie's orchestration and approval boundary are tested with a deterministic mock model over the real `/mcp`. They were also **verified live with Gemini (`gemini-3.5-flash-lite`, free tier)**: 31/32 on 16 self-authored internal scenarios (not the official 40 intents), with 0 constraint violations and 0 unapproved orders, at a median of 7 s per turn ([M4 doc §21](docs/M4_GENIE_AGENT.md)). **Not implemented yet:** the food-app UI (M5) and the full evaluation suite (M6). **No deployment exists yet.** Delivery is **simulated**. This README does not claim any deployment, evaluation score or client compatibility that hasn't been demonstrated.
 
 ## What works today (M0 – M4)
 
@@ -40,10 +40,10 @@ A food-ordering platform for the **India AI Open 2026** challenge. It has three 
 | MCP Inspector 2.20.0 CLI: list, call, rejection, full order flow | Verified locally (CLI only) |
 | Genie MCP boundary: internal client, `place_order` hidden from the model, confirmation ids held in app code | Implemented, tested (no LLM yet) |
 | Password hashing at the OWASP scrypt minimum (N=2^17) with transparent upgrade of older hashes; `secretlint` secret scan in CI | Implemented, tested |
-| **Genie agent** (AI SDK 7, Gemini primary, Groq fallback): talks to `/mcp` over HTTP with a per-turn Genie token; 7 tools offered to the model, without `place_order` or acknowledgement/replace flags | Implemented, tested with a mock model; **real-LLM run pending (no key)** |
+| **Genie agent** (AI SDK 7, Gemini primary, Groq fallback): talks to `/mcp` over HTTP with a per-turn Genie token; 7 tools offered to the model, without `place_order` or acknowledgement/replace flags | Implemented; mock-model tests + live Gemini run (31/32 internal scenarios) |
 | Trusted approval state machine: deterministic "yes" classifier or approve button; confirmation ids only in an in-memory vault; one-at-a-time budget / ₹2,000 approvals; confirmed cancellation and cart replacement | Implemented, tested (31 integration scenarios) |
 | Conversation persistence (PostgreSQL), structured state, turn lock, retention; typed SSE event stream for M5 | Implemented, tested |
-| CLI dev interface (`pnpm genie:chat`) and a 10-scenario real-LLM evaluation runner (`pnpm genie:eval`) | Implemented; eval not yet run |
+| CLI dev interface (`pnpm genie:chat`) and a 16-scenario real-LLM evaluation runner (`pnpm genie:eval`) | Implemented; run 2026-12-24 |
 | CI: typecheck, lint, format, migration drift check, unit and PostgreSQL integration tests, double seed, build, smoke tests, dataset checksum | Configured |
 
 ## Planned (see `docs/IMPLEMENTATION_PLAN.md`)
@@ -53,7 +53,7 @@ A food-ordering platform for the **India AI Open 2026** challenge. It has three 
 | M1 | ✅ Done: see [docs/M1_DATA_AND_SAFETY.md](docs/M1_DATA_AND_SAFETY.md) |
 | M2 | ✅ Done: see [docs/M2_COMMERCE_AND_CHECKOUT.md](docs/M2_COMMERCE_AND_CHECKOUT.md) |
 | M3 | ✅ Done: see [docs/M3_MCP_SERVER.md](docs/M3_MCP_SERVER.md) |
-| M4 | Implemented (awaiting approval): see [docs/M4_GENIE_AGENT.md](docs/M4_GENIE_AGENT.md). Live LLM verification and staging deployment need owner credentials. |
+| M4 | Implemented and live-verified (M4.1, awaiting approval): see [docs/M4_GENIE_AGENT.md](docs/M4_GENIE_AGENT.md). Staging deployment needs the owner's accounts. |
 | M5 | Food-app UI: chat, cards, cart, approval, live tracking |
 | M6 | Evaluation suites (all 40 official intents, plus adversarial and reliability scenarios) |
 

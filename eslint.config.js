@@ -6,7 +6,15 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'coverage/**', 'node_modules/**', 'data/**', 'research/**', '*.config.js'],
+    ignores: [
+      'dist/**',
+      'coverage/**',
+      'tmp/**',
+      'node_modules/**',
+      'data/**',
+      'research/**',
+      '*.config.js',
+    ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommendedTypeChecked,

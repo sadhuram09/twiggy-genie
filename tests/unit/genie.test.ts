@@ -5,7 +5,11 @@ import { modelSchema } from '../../src/server/genie/agent.js';
 import { classifyReply, extractSpendingLimit } from '../../src/server/genie/approval.js';
 import { stripTrustedArgs } from '../../src/server/genie/mcp-client.js';
 import { classifyOutcome, prePolicy } from '../../src/server/genie/policy.js';
-import { estimateCostUsd, resolveProvider } from '../../src/server/genie/provider.js';
+import {
+  classifyProviderError,
+  estimateCostUsd,
+  resolveProvider,
+} from '../../src/server/genie/provider.js';
 import { initialState, readState } from '../../src/server/genie/state.js';
 import { ConfirmationVault } from '../../src/server/genie/vault.js';
 import { cartView, previewView, recentItems } from '../../src/server/genie/views.js';
@@ -288,12 +292,75 @@ describe('provider selection', () => {
       { GENIE_PROVIDER: undefined, GENIE_MODEL: undefined },
       { GOOGLE_GENERATIVE_AI_API_KEY: 'k' },
     );
-    expect(g.ok && g.value.modelId).toBe('gemini-3.8-flash');
+    expect(g.ok && g.value.modelId).toBe('gemini-3.5-flash-lite');
   });
   it('estimates cost only from known prices and reported tokens', () => {
     expect(estimateCostUsd('gemini-3.8-flash', 1_000_000, 0, new Date('2026-12-24'))).toBe(0.75);
     expect(estimateCostUsd('gemini-3.8-flash', 1_000_000, 0, new Date('2027-01-02'))).toBe(1.5);
     expect(estimateCostUsd('gemini-3.8-flash', null, 10, new Date())).toBeNull();
+    expect(estimateCostUsd('gemini-3.5-flash-lite', 1_000_000, 1_000_000, new Date())).toBeCloseTo(
+      2.8,
+    );
     expect(estimateCostUsd('unknown', 10, 10, new Date())).toBeNull();
+  });
+});
+
+describe('provider error classification (M4.1)', () => {
+  const apiError = (status: number, message: string, responseBody = '') =>
+    Object.assign(new Error(message), { statusCode: status, responseBody });
+  it('maps a 429 quota error, unwrapping the retry error, with quota details', () => {
+    const body =
+      '{"error":{"details":[{"violations":[{"quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier","quotaValue":"15"}]},{"retryDelay":"21s"}]}}';
+    const retry = Object.assign(new Error('Failed after 2 attempts'), {
+      lastError: apiError(429, 'You exceeded your current quota', body),
+    });
+    const f = classifyProviderError(retry);
+    expect(f.code).toBe('RATE_LIMITED');
+    expect(f.detail).toEqual({
+      status: 429,
+      quota_id: 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier',
+      quota_value: 15,
+      retry_after_s: 21,
+    });
+  });
+  it('maps overload and other failures without leaking provider text', () => {
+    expect(
+      classifyProviderError(apiError(503, 'This model is currently experiencing high demand')).code,
+    ).toBe('PROVIDER_BUSY');
+    const other = classifyProviderError(apiError(400, 'Invalid JSON payload key=abc'));
+    expect(other.code).toBe('PROVIDER_ERROR');
+    expect(other.message).not.toMatch(/key|payload/);
+  });
+  it('configures a same-provider fallback only when it differs from the primary', () => {
+    const env = { GOOGLE_GENERATIVE_AI_API_KEY: 'x' };
+    const r = resolveProvider(
+      { GENIE_PROVIDER: undefined, GENIE_MODEL: 'a', GENIE_FALLBACK_MODEL: 'b' },
+      env,
+    );
+    expect(r.ok && r.value.fallback?.modelId).toBe('b');
+    const same = resolveProvider(
+      { GENIE_PROVIDER: undefined, GENIE_MODEL: 'a', GENIE_FALLBACK_MODEL: 'a' },
+      env,
+    );
+    expect(same.ok && same.value.fallback).toBeUndefined();
+  });
+});
+
+describe('explicit act requests (M4.1 eval S02 regression)', () => {
+  it.each([
+    ['Find me something tasty under 200 rupees and put it in my cart.'],
+    ['Add one vegetarian main course under 250 rupees to my cart.'],
+    ['Add one cheap vegetarian snack under 150 rupees and check out.'],
+  ])('%s → act, with an add-without-asking hint', (message) => {
+    const d = prePolicy({ message, cartLines: 0, hasRecentItems: false });
+    expect(d.category).toBe('A');
+    expect(d.hint).toMatch(/add_to_cart/);
+  });
+  it('does not fire for questions or open browsing', () => {
+    for (const message of ['What is in my cart?', 'Show me some biryani places']) {
+      expect(prePolicy({ message, cartLines: 0, hasRecentItems: false }).hint ?? '').not.toMatch(
+        /add_to_cart/,
+      );
+    }
   });
 });

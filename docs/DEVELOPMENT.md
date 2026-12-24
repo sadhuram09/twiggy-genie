@@ -148,9 +148,10 @@ BASE_URL=http://127.0.0.1:3000 pnpm smoke:genie      # no LLM needed
 | `GOOGLE_GENERATIVE_AI_API_KEY` | unset | Gemini key (primary provider). Read only by `@ai-sdk/google`; never logged |
 | `GROQ_API_KEY` | unset | Groq key (fallback; also set `GENIE_MODEL`) |
 | `GENIE_PROVIDER` | auto | `google`, `groq` or `none`; auto picks the first key present |
-| `GENIE_MODEL` | `gemini-3.8-flash` (google) | Model id |
+| `GENIE_MODEL` | `gemini-3.5-flash-lite` (google) | Model id (verified live, M4.1) |
+| `GENIE_FALLBACK_MODEL` | unset | Same-provider model tried once when the primary returns 429/503 before any text or tool call |
 | `GENIE_MCP_URL` | `http://127.0.0.1:$PORT/mcp` | MCP endpoint Genie connects to |
-| `GENIE_MAX_STEPS` / `GENIE_MAX_OUTPUT_TOKENS` / `GENIE_TURN_TIMEOUT_MS` | 6 / 1024 / 45000 | Per-turn bounds |
+| `GENIE_MAX_STEPS` / `GENIE_MAX_OUTPUT_TOKENS` / `GENIE_TURN_TIMEOUT_MS` | 8 / 1024 / 45000 | Per-turn bounds |
 | `GENIE_TURNS_PER_HOUR` | 60 | Per-user turn rate limit |
 | `GENIE_RETENTION_DAYS` | 30 | Conversation retention |
 | `AUTH_HASH_CONCURRENCY` | 2 | Concurrent scrypt derivations (≈128 MiB each); 1 on 512 MB hosts |
