@@ -39,6 +39,8 @@ export interface ShopperState {
   readonly version: number;
   readonly allergenTerms: readonly string[];
   readonly address: AddressSnapshot;
+  /** Suggestions may use this user's own delivered orders (M7A; user can turn it off). */
+  readonly useOrderHistory: boolean;
 }
 
 /** Maximum distance from the assumed city centre for a saved address (delivery area). */
@@ -120,6 +122,7 @@ export async function loadShopper(
     version: p.version,
     allergenTerms: terms,
     address,
+    useOrderHistory: p.useOrderHistory,
     profile: {
       diet: p.diet,
       city,
@@ -172,6 +175,7 @@ export const ProfilePatchSchema = z
     city: CityInput.optional(),
     allergens: AllergensInput.optional(),
     default_budget_inr: InrAmount.nullable().optional(),
+    use_order_history: z.boolean().optional(),
   })
   .strict()
   .refine((v) => Object.keys(v).length > 0, { message: 'nothing to update' });
@@ -209,6 +213,8 @@ export interface ProfileDto {
   recorded_allergen_tokens: string[];
   unverifiable_allergens: string[];
   default_budget_inr: number | null;
+  /** Whether suggestions may use the user's own delivered orders. */
+  use_order_history: boolean;
   version: number;
   delivery: { address_basis: AddressSnapshot['basis']; address_label: string; simulated: boolean };
   addresses: AddressDto[];
@@ -236,6 +242,9 @@ export class ProfileService {
           ...(patch.city ? { city: patch.city } : {}),
           ...(patch.default_budget_inr !== undefined
             ? { defaultBudgetPaise: patch.default_budget_inr }
+            : {}),
+          ...(patch.use_order_history !== undefined
+            ? { useOrderHistory: patch.use_order_history }
             : {}),
           version: sql`${profiles.version} + 1`,
           updatedAt: now,
@@ -379,6 +388,7 @@ export class ProfileService {
       unverifiable_allergens: s.profile.allergens.untracked.map((u) => u.term),
       default_budget_inr:
         s.profile.defaultBudgetPaise === null ? null : paiseToInr(s.profile.defaultBudgetPaise),
+      use_order_history: s.useOrderHistory,
       version: s.version,
       delivery: {
         address_basis: s.address.basis,

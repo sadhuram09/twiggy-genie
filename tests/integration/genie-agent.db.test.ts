@@ -603,6 +603,80 @@ describe('failures and limits', () => {
     expect(of(last, 'error')[0]?.message).toMatch(/daily AI quota is used up/);
   });
 
+  it('with no language model at all, manual cart + Review order + confirm still place an order (M7A)', async () => {
+    const { uid, conv, token } = await user();
+    const offline = new GenieAgent({
+      store: g.store,
+      vault: new ConfirmationVault(),
+      mcpUrl: `${base.url}/mcp`,
+      issueToken: async (u) => {
+        const t = await h.services.auth.issueToken(u, 'genie');
+        return { token: t.token, tokenId: t.tokenId };
+      },
+      revokeToken: async (u, id) => {
+        await h.services.auth.revoke(u, id);
+      },
+      provider: null,
+      limits: DEFAULT_LIMITS,
+      logger: createLogger('error', () => undefined),
+    });
+    await call(h, 'POST', '/api/cart/items', { token, body: { dish_id: CHEAP, quantity: 1 } });
+    const events: GenieEvent[] = [];
+    await offline.requestPreview(uid, conv, (e) => events.push(e));
+    const preview = of(events, 'preview')[0];
+    expect(preview).toBeDefined();
+    const placed: GenieEvent[] = [];
+    await offline.resolveAction(uid, conv, preview!.action_id, 'approve', (e) => placed.push(e));
+    expect(of(placed, 'order-placed')).toHaveLength(1);
+  });
+
+  it('walks a cross-provider chain before acting, never after a tool call (M7A)', async () => {
+    const { uid, conv } = await user();
+    const second = new ScriptedModel();
+    const third = new ScriptedModel();
+    const agent = new GenieAgent({
+      store: g.store,
+      vault: new ConfirmationVault(),
+      mcpUrl: `${base.url}/mcp`,
+      issueToken: async (u) => {
+        const t = await h.services.auth.issueToken(u, 'genie');
+        return { token: t.token, tokenId: t.tokenId };
+      },
+      revokeToken: async (u, id) => {
+        await h.services.auth.revoke(u, id);
+      },
+      provider: {
+        provider: 'google',
+        modelId: 'primary',
+        model: llm.model,
+        fallbacks: [
+          { provider: 'google', modelId: 'second', model: second.model },
+          { provider: 'groq', modelId: 'third', model: third.model },
+        ],
+      },
+      limits: DEFAULT_LIMITS,
+      logger: createLogger('error', () => undefined),
+    });
+    llm.script({ throws: 'You exceeded your current quota', status: 429 });
+    second.script({ throws: 'Internal error', status: 500 });
+    third.script({ text: 'Hello from the third model.' });
+    const events: GenieEvent[] = [];
+    await agent.sendMessage(uid, conv, 'hello', (e) => events.push(e));
+    expect(of(events, 'error')).toHaveLength(0);
+    expect(of(events, 'done')[0]?.usage).toMatchObject({ provider: 'groq', model: 'third' });
+
+    // A failure after a tool call is reported, not retried elsewhere (the add must not repeat).
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1, mode: 'add' } }] },
+      { throws: 'Internal error', status: 500 },
+    );
+    const before = { s: second.calls.length, t: third.calls.length };
+    const again: GenieEvent[] = [];
+    await agent.sendMessage(uid, conv, 'add the cheap one', (e) => again.push(e));
+    expect({ s: second.calls.length, t: third.calls.length }).toEqual(before);
+    expect(of(again, 'error')[0]).toMatchObject({ code: 'PROVIDER_ERROR', recoverable: true });
+  });
+
   it('never retries on the fallback after a tool call, and reports RATE_LIMITED', async () => {
     const { uid, conv, token } = await user();
     const fb = new ScriptedModel();

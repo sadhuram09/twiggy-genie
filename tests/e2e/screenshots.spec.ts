@@ -84,3 +84,66 @@ test('tablet and mobile screenshots', async ({ page }) => {
   await page.waitForTimeout(300);
   await page.screenshot(shot('16-tablet-1024'));
 });
+
+test('M7A screenshots: manual browsing, suggestions, voice, settings', async ({ page }) => {
+  // A scripted microphone so the listening state can be captured without real audio.
+  await page.addInitScript(() => {
+    class Rec {
+      lang = '';
+      interimResults = true;
+      continuous = false;
+      maxAlternatives = 1;
+      onstart: (() => void) | null = null;
+      onresult: ((e: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onaudioend: (() => void) | null = null;
+      start() {
+        setTimeout(() => {
+          this.onstart?.();
+          const results = Object.assign(
+            [{ isFinal: false, 0: { transcript: 'paneer 300 ke andar' } }],
+            {
+              length: 1,
+            },
+          );
+          this.onresult?.({ resultIndex: 0, results });
+        }, 50);
+      }
+      stop() {
+        this.onend?.();
+      }
+      abort() {
+        this.onend?.();
+      }
+    }
+    (globalThis as unknown as Record<string, unknown>)['webkitSpeechRecognition'] = Rec;
+    (globalThis as unknown as Record<string, unknown>)['SpeechRecognition'] = Rec;
+  });
+  await quickStart(page, { budget: 500, allergens: ['Peanut'] });
+  await page.getByRole('button', { name: /Speak your message/ }).click();
+  await expect(page.getByLabel('Message Genie')).toHaveValue('paneer 300 ke andar');
+  await page.screenshot(shot('20-voice-listening'));
+  await page.getByRole('button', { name: 'Stop listening' }).click();
+
+  await page.getByRole('link', { name: 'Browse menu' }).click();
+  await expect(page.getByRole('heading', { name: 'Browse the menu' })).toBeVisible();
+  await page.screenshot(shot('21-browse-top'));
+  await page.getByLabel('Cuisine').selectOption('South Indian');
+  await page.getByLabel('Sort by').selectOption('price');
+  await page.getByRole('button', { name: 'Apply filters' }).click();
+  await expect(page.locator('.browse-results .dish').first()).toBeVisible();
+  await page.locator('.browse-results').scrollIntoViewIfNeeded();
+  await page.screenshot(shot('22-browse-results'));
+
+  await page.getByRole('link', { name: 'Profile & settings' }).click();
+  await page
+    .getByRole('heading', { name: 'Suggestions from your orders' })
+    .scrollIntoViewIfNeeded();
+  await page.screenshot(shot('23-settings-history-toggle'));
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#/browse');
+  await expect(page.getByRole('heading', { name: 'Browse the menu' })).toBeVisible();
+  await page.screenshot(shot('24-browse-390'));
+});

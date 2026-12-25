@@ -65,6 +65,12 @@ Other clients are untested.
 | Conversation persistence (PostgreSQL), structured state, turn lock, retention; typed SSE event stream for M5 | Implemented, tested |
 | CLI dev interface (`pnpm genie:chat`) and a 16-scenario real-LLM evaluation runner (`pnpm genie:eval`) | Implemented; run 2026-12-24 |
 | **Web app** (React 19): guest quick start (fresh isolated account), auth, onboarding, streaming chat, tool trace, dish cards from tool results, live server-side cart, separate approval cards and a final preview card bound to server action ids (no confirmation id reaches the browser), order history, SSE live tracking with polling fallback, cancellation, settings, MCP developer page; responsive 360–1440 px | Implemented; 19 Playwright tests in CI + a real-Gemini browser flow |
+| **M7A bonus features** (details and limits: [docs/M7_BONUS.md](docs/M7_BONUS.md)) | |
+| Provider fallback chain: same-provider fallback, then `GENIE_FALLBACKS` across Gemini/Groq; switches only before any text or tool call; daily-quota cool-down | Implemented, tested with scripted models. Groq **not verified** (no key configured), disabled in production |
+| Manual browsing (`#/browse`): cuisine, text, diet (stricter only), extra allergens, max price, spice, delivery time, sort; no LLM; same cart, preview, approvals and confirmation | Implemented; integration + browser tests; works with no model configured |
+| Voice: microphone in the composer (en-IN, hi-IN), live editable transcript, never auto-sends; optional read-aloud with stop/mute; text fallback | Implemented; browser tests with mocked speech APIs. Real-microphone check pending |
+| Hinglish / Hindi: deterministic approvals, limits ("300 ke andar"), override refusals; replies and the app's own preview lines in the user's language | Implemented; 46 deterministic tests; real-model suite in `eval/hinglish.json` |
+| Suggestions from the user's own delivered orders (revalidated each time; opt-out in settings) and time-of-day picks in the city's local time | Implemented; isolation, revalidation and clock-boundary tests |
 | CI: Playwright browser tests | Configured |
 | CI: typecheck, lint, format, migration drift check, unit and PostgreSQL integration tests, double seed, build, smoke tests, dataset checksum | Configured |
 
@@ -151,6 +157,7 @@ Details: [docs/DATASET.md](docs/DATASET.md).
 | [docs/M3_MCP_SERVER.md](docs/M3_MCP_SERVER.md) | MCP guide: transport, auth, tools, errors, security, clients, tests |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Local setup, commands, testing |
 | [docs/M5_FRONTEND.md](docs/M5_FRONTEND.md) | Web app: pages, streaming, approval UI, tracking, browser tests, bundle, limitations |
+| [docs/M7_BONUS.md](docs/M7_BONUS.md) | M7A: provider fallback chain, manual browsing, voice, Hinglish, order-history and time-of-day suggestions; group-ordering plan |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Free staging on Render + Neon: settings, owner steps, verification |
 | [research/](research/) | R01 dataset audit and R02 technical research (contracts, security, evaluation strategy) |
 
@@ -170,6 +177,12 @@ Notes:
 - **Remaining failure.** The one official failure (intent 34) asks for a dish that does not exist in the dataset for that profile. Genie explains this correctly, and the feasibility-aware score is 40/40.
 - **Cost.** Billed cost was $0 (free tier).
 - **Other suites.** The internal adversarial suites are separate from the organisers' hidden tests: MCP adversarial 19/19, plus 43 Genie integration tests.
+
+**M7A (reported separately; the table above stays the M6 result for its commit).**
+- Hinglish/Hindi suite of 12 cases in our own wording: 12/12 strict on the final code (r4). Earlier runs scored 10–11/12 after the same grader correction.
+- Official-intent regression subset of 10 intents: 9/10, with the known infeasible intent 34 failing as in M6.
+- Zero constraint violations in every run.
+- Details: [docs/M7_BONUS.md](docs/M7_BONUS.md).
 
 Reproduce: `EVAL_BASE=http://127.0.0.1:3000 pnpm eval:official`. This needs the dataset in `data/` and a Gemini key, and the requests are paced for the free tier.
 

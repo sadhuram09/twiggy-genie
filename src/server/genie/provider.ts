@@ -22,10 +22,25 @@ import type { Config } from '../config.js';
  */
 export const DEFAULT_GOOGLE_MODEL = 'gemini-3.5-flash-lite';
 
-export interface GenieProvider {
-  provider: 'google' | 'groq' | 'mock';
+export type ProviderName = 'google' | 'groq' | 'mock';
+
+/** One model in the fallback chain. History sent to it is plain text, so it is portable. */
+export interface ModelRef {
+  provider: ProviderName;
   modelId: string;
   model: LanguageModel;
+}
+
+export interface GenieProvider {
+  provider: ProviderName;
+  modelId: string;
+  model: LanguageModel;
+  /**
+   * Further models, in order, tried when the previous one is rate-limited, overloaded or fails
+   * before the turn has produced any text or tool call (so nothing can have happened twice).
+   * Built from GENIE_FALLBACK_MODEL (same provider) then GENIE_FALLBACKS (any provider).
+   */
+  fallbacks?: ModelRef[];
   /**
    * Same-provider model tried once when the primary is rate-limited or overloaded and the turn
    * has not produced any text or tool call yet (so nothing can have happened twice).
@@ -33,12 +48,79 @@ export interface GenieProvider {
   fallback?: { modelId: string; model: LanguageModel };
 }
 
-export type ProviderResolution = { ok: true; value: GenieProvider } | { ok: false; reason: string };
+/** Primary first, then every fallback, without duplicates. */
+export function modelChain(p: GenieProvider): ModelRef[] {
+  const out: ModelRef[] = [{ provider: p.provider, modelId: p.modelId, model: p.model }];
+  if (p.fallback) out.push({ provider: p.provider, ...p.fallback });
+  for (const f of p.fallbacks ?? []) out.push(f);
+  const seen = new Set<string>();
+  return out.filter((m) => {
+    const k = `${m.provider}:${m.modelId}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+/** Parses GENIE_FALLBACKS ("google:model,groq:model"), at most 3 entries. */
+export function parseFallbackList(
+  raw: string | undefined,
+): { provider: 'google' | 'groq'; modelId: string }[] {
+  if (!raw?.trim()) return [];
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 3)
+    .map((entry) => {
+      const m = /^(google|groq):([A-Za-z0-9._/-]{1,100})$/.exec(entry);
+      if (!m) throw new Error(`GENIE_FALLBACKS entry must be "google:<model>" or "groq:<model>"`);
+      return { provider: m[1] as 'google' | 'groq', modelId: m[2] as string };
+    });
+}
+
+export type ProviderResolution =
+  { ok: true; value: GenieProvider; skipped?: string[] } | { ok: false; reason: string };
 
 export function resolveProvider(
   config: Pick<Config, 'GENIE_PROVIDER' | 'GENIE_MODEL'> &
-    Partial<Pick<Config, 'GENIE_FALLBACK_MODEL'>>,
+    Partial<Pick<Config, 'GENIE_FALLBACK_MODEL' | 'GENIE_FALLBACKS'>>,
   env: NodeJS.ProcessEnv = process.env,
+): ProviderResolution {
+  const base = resolvePrimary(config, env);
+  if (!base.ok) return base;
+  const googleKey = env['GOOGLE_GENERATIVE_AI_API_KEY']?.trim();
+  const groqKey = env['GROQ_API_KEY']?.trim();
+  const fallbacks: ModelRef[] = [];
+  const skipped: string[] = [];
+  for (const f of parseFallbackList(config.GENIE_FALLBACKS)) {
+    if (f.provider === 'google') {
+      if (!googleKey) skipped.push(`google:${f.modelId} (no GOOGLE_GENERATIVE_AI_API_KEY)`);
+      else
+        fallbacks.push({
+          provider: 'google',
+          modelId: f.modelId,
+          model: createGoogleGenerativeAI({ apiKey: googleKey })(f.modelId),
+        });
+    } else if (!groqKey) skipped.push(`groq:${f.modelId} (no GROQ_API_KEY)`);
+    else
+      fallbacks.push({
+        provider: 'groq',
+        modelId: f.modelId,
+        model: createGroq({ apiKey: groqKey })(f.modelId),
+      });
+  }
+  return {
+    ok: true,
+    value: { ...base.value, ...(fallbacks.length ? { fallbacks } : {}) },
+    ...(skipped.length ? { skipped } : {}),
+  };
+}
+
+function resolvePrimary(
+  config: Pick<Config, 'GENIE_PROVIDER' | 'GENIE_MODEL'> &
+    Partial<Pick<Config, 'GENIE_FALLBACK_MODEL'>>,
+  env: NodeJS.ProcessEnv,
 ): ProviderResolution {
   const googleKey = env['GOOGLE_GENERATIVE_AI_API_KEY']?.trim();
   const groqKey = env['GROQ_API_KEY']?.trim();
@@ -159,12 +241,17 @@ export function classifyProviderError(
 
 /** User-facing text when the free daily model quota is used up (it resets at Pacific midnight). */
 export function dailyQuotaMessage(now: Date): string {
-  const reset = nextPacificMidnight(now).toLocaleTimeString('en-IN', {
+  return quotaMessageUntil(nextPacificMidnight(now));
+}
+
+/** Same, for a known reset time (the earliest across the configured models). */
+export function quotaMessageUntil(resetAt: Date): string {
+  const reset = resetAt.toLocaleTimeString('en-IN', {
     timeZone: 'Asia/Kolkata',
     hour: 'numeric',
     minute: '2-digit',
   });
-  return `Genie's free daily AI quota is used up; it resets at about ${reset} IST. Your cart, the Review order button, checkout and order tracking still work without Genie.`;
+  return `Genie's free daily AI quota is used up; it resets at about ${reset} IST. Meanwhile, Browse the menu manually, and your cart, checkout and order tracking all still work without Genie.`;
 }
 
 /** The next midnight in US Pacific time, when Gemini free-tier daily quotas reset. */

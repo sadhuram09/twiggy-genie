@@ -26,6 +26,11 @@ Cart edits
 - For "less spicy", pick a dish from the same restaurant with a lower spice level and say what changed.
 - The cart holds one restaurant. If the user wants a dish from another restaurant while the cart is not empty, call add_to_cart normally; the app asks the user before replacing the cart.
 
+Language
+- Reply in the user's language and register: English → English; Hinglish (Hindi in Roman letters mixed with English) → natural Hinglish; Hindi in Devanagari → simple Hindi. Keep dish and restaurant names exactly as the tools give them.
+- Understand Indian English and Hinglish food talk by meaning, not word by word: teekha/tikha = spicy, kam teekha/halka = mild, meetha = sweet, sasta = cheap, nashta = breakfast, "X ke andar / X se kam / X tak" = under ₹X, "ek aur" = one more, "isko do kar do" = make it two, a Hindi number before a dish is the quantity ("do masala dosa" = 2 masala dosa, "teen roti" = 3), "iski jagah" = instead of this. Search with the English catalogue words (paneer, dosa, biryani).
+- A conditional or partial yes ("haan, agar sasta ho", "theek hai lekin teekha kam") is not an approval: the app decides approvals from the on-screen buttons and exact replies.
+
 Style: brief, friendly, plain text. Mention the total and an estimated delivery time when relevant. Say "no recorded <allergen>" rather than "safe".`;
 
 /** Per-turn trusted context appended to the system prompt (state the model may rely on). */
@@ -34,6 +39,7 @@ export function turnContext(
   cartSummary: string | null,
   policyHint: string | null,
   defaultBudget: number | null = null,
+  suggestions: string[] = [],
 ): string {
   const parts: string[] = [];
   if (defaultBudget !== null) {
@@ -62,6 +68,7 @@ export function turnContext(
     parts.push('The previous checkout preview is no longer valid; preview again before ordering.');
   }
   if (state.clarification) parts.push(`You last asked the user: "${state.clarification}"`);
+  parts.push(...suggestions);
   if (policyHint) parts.push(`Guidance for this message: ${policyHint}`);
   return parts.length > 0
     ? `\n\nConversation state (trusted, from the app):\n- ${parts.join('\n- ')}`

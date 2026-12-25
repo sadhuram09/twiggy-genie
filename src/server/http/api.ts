@@ -18,6 +18,7 @@ import { PlaceInputSchema, PreviewInputSchema } from '../commerce/checkout.js';
 import { DomainError } from '../commerce/errors.js';
 import { DishId, Quantity, RestaurantId } from '../commerce/inputs.js';
 import type { MenuService } from '../commerce/menu.js';
+import type { SuggestionService } from '../commerce/suggestions.js';
 import type { OrderService } from '../commerce/orders.js';
 import { CancelInputSchema } from '../commerce/orders.js';
 import type { ProfileService } from '../commerce/profile.js';
@@ -38,6 +39,8 @@ export interface ApiServices {
   auth: AuthService;
   profiles: ProfileService;
   menus: MenuService;
+  /** M7A time-of-day and order-history suggestions (read-only). */
+  suggestions: SuggestionService;
   carts: CartService;
   checkout: CheckoutService;
   orders: OrderService;
@@ -272,6 +275,7 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
     '/profile',
     '/profile/*',
     '/search',
+    '/suggestions',
     '/restaurants/*',
     '/cart',
     '/cart/*',
@@ -373,6 +377,16 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
   api.post('/search', async (c) => {
     const input = parse(SearchInputSchema, await readJson(c, { optional: true }));
     return c.json(await services.menus.search(uid(c), input));
+  });
+
+  /** M7A: read-only picks for the signed-in user (own orders only), revalidated now. */
+  api.get('/suggestions', async (c) => {
+    const userId = uid(c);
+    const [time, history] = await Promise.all([
+      services.suggestions.forTime(userId),
+      services.suggestions.fromHistory(userId),
+    ]);
+    return c.json({ time, history });
   });
 
   api.get('/restaurants/:id/menu', async (c) => {

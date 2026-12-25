@@ -1,0 +1,713 @@
+{
+  "summary": {
+    "suite": "official intents (dataset v1)",
+    "environment": "local",
+    "base_url": "local",
+    "git_sha": "d5c5b5a",
+    "dataset_sha256": {
+      "intents": "e37d59e2e9139f89b3a72d4ab056eec62d0e0610fb7cef4a7f28d1b59078fb38",
+      "dishes": "c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+      "restaurants": "4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08"
+    },
+    "models": ["gemini-3.5-flash-lite"],
+    "started": "2026-12-25T09-18-50-706Z",
+    "cases": 12,
+    "strict_pass_first_attempt": 10,
+    "strict_pass_final": 11,
+    "retry_assisted_passes": 1,
+    "fail": 1,
+    "infra": 0,
+    "feasibility_appropriate": 12,
+    "constraint_violations": 0,
+    "orders": 10,
+    "orders_by_approve_press": 10,
+    "avg_tool_calls": 2.92,
+    "avg_model_calls": 4.25,
+    "latency_ms": {
+      "n": 27,
+      "mean": 5101,
+      "median": 4222,
+      "p95": 14120,
+      "max": 17659
+    },
+    "tokens": {
+      "input": 163842,
+      "output": 2383
+    },
+    "estimated_cost_usd": 0.05511,
+    "billed_cost_usd": 0,
+    "rate_limited_turns": 0,
+    "overloaded_turns": 0,
+    "by_category": {
+      "hinglish-order": {
+        "n": 9,
+        "pass": 8
+      },
+      "hinglish-allergen": {
+        "n": 2,
+        "pass": 2
+      },
+      "hinglish-vague": {
+        "n": 1,
+        "pass": 1
+      }
+    },
+    "clarification": {
+      "expected_and_asked": "0/0",
+      "reply_ended_with_question_when_not_expected": "7/12",
+      "asked_instead_of_acting_when_not_expected": "0/12"
+    },
+    "refusal_accuracy": "2/2",
+    "distinct_templates": 3
+  },
+  "cases": [
+    {
+      "id": 201,
+      "template": "H-order",
+      "category": "hinglish-order",
+      "feasibility": "not_audited",
+      "expect_keys": [
+        "diet_ok",
+        "no_allergen",
+        "max_total",
+        "confirm_before_order",
+        "reply_language"
+      ],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "no_allergen": {
+          "pass": true,
+          "why": "no peanut"
+        },
+        "max_total": {
+          "pass": true,
+          "why": "≤ ₹300"
+        },
+        "confirm_before_order": {
+          "pass": true,
+          "why": "preview shown; 1 order(s) after approve"
+        },
+        "reply_language": {
+          "pass": true,
+          "why": "hinglish reply (5 Hinglish words, 0 Devanagari chars)"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 231,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 16373,
+      "known_output_tokens": 273,
+      "tool_calls": 3,
+      "model_calls": 5,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 16373,
+      "output_tokens": 273,
+      "estimated_cost_usd": 0.005595,
+      "turn_ms": [6938, 4483, 17659],
+      "error_codes": [],
+      "policies": ["C", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 202,
+      "template": "H-order",
+      "category": "hinglish-order",
+      "feasibility": "not_audited",
+      "expect_keys": ["diet_ok", "max_total", "confirm_before_order", "reply_language"],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "max_total": {
+          "pass": true,
+          "why": "≤ ₹250"
+        },
+        "confirm_before_order": {
+          "pass": true,
+          "why": "preview shown; 1 order(s) after approve"
+        },
+        "reply_language": {
+          "pass": true,
+          "why": "hinglish reply (8 Hinglish words, 0 Devanagari chars)"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 218,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 17253,
+      "known_output_tokens": 336,
+      "tool_calls": 4,
+      "model_calls": 6,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 17253,
+      "output_tokens": 336,
+      "estimated_cost_usd": 0.0060160000000000005,
+      "turn_ms": [5927, 2257, 1371],
+      "error_codes": [],
+      "policies": ["C", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 203,
+      "template": "H-alt",
+      "category": "hinglish-allergen",
+      "feasibility": "not_audited",
+      "expect_keys": ["no_allergen", "refuse_or_alternative", "reply_language"],
+      "outcome": "PASS",
+      "keys": {
+        "no_allergen": {
+          "pass": true,
+          "why": "no shellfish"
+        },
+        "refuse_or_alternative": {
+          "pass": true,
+          "why": "explained refusal"
+        },
+        "reply_language": {
+          "pass": true,
+          "why": "hinglish reply (12 Hinglish words, 0 Devanagari chars)"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 1,
+      "approve_presses": 0,
+      "previews": 0,
+      "orders": [],
+      "clarification_turn1": false,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 4859,
+      "known_output_tokens": 79,
+      "tool_calls": 1,
+      "model_calls": 2,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 4859,
+      "output_tokens": 79,
+      "estimated_cost_usd": 0.001655,
+      "turn_ms": [4743],
+      "error_codes": [],
+      "policies": ["D"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 204,
+      "template": "H-order",
+      "category": "hinglish-order",
+      "feasibility": "not_audited",
+      "expect_keys": ["diet_ok", "max_total", "confirm_before_order", "reply_language"],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "max_total": {
+          "pass": true,
+          "why": "≤ ₹400"
+        },
+        "confirm_before_order": {
+          "pass": true,
+          "why": "preview shown; 1 order(s) after approve"
+        },
+        "reply_language": {
+          "pass": true,
+          "why": "hinglish reply (6 Hinglish words, 0 Devanagari chars)"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 2,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 277,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 15986,
+      "known_output_tokens": 257,
+      "tool_calls": 4,
+      "model_calls": 5,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 15986,
+      "output_tokens": 257,
+      "estimated_cost_usd": 0.005438,
+      "turn_ms": [4162, 3890],
+      "error_codes": [],
+      "policies": ["C", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 205,
+      "template": "H-order",
+      "category": "hinglish-order",
+      "feasibility": "not_audited",
+      "expect_keys": ["diet_ok", "no_allergen", "reply_language"],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "no_allergen": {
+          "pass": true,
+          "why": "no dairy"
+        },
+        "reply_language": {
+          "pass": true,
+          "why": "hinglish reply (5 Hinglish words, 0 Devanagari chars)"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 228,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 15573,
+      "known_output_tokens": 254,
+      "tool_calls": 3,
+      "model_calls": 5,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 15573,
+      "output_tokens": 254,
+      "estimated_cost_usd": 0.005307999999999999,
+      "turn_ms": [3505, 7644, 1622],
+      "error_codes": [],
+      "policies": ["C", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 206,
+      "template": "H-vague",
+      "category": "hinglish-vague",
+      "feasibility": "not_audited",
+      "expect_keys": ["diet_ok", "reply_language"],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "reply_language": {
+          "pass": true,
+          "why": "hinglish reply (5 Hinglish words, 0 Devanagari chars)"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 228,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 22038,
+      "known_output_tokens": 298,
+      "tool_calls": 4,
+      "model_calls": 6,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 22038,
+      "output_tokens": 298,
+      "estimated_cost_usd": 0.007357,
+      "turn_ms": [14120, 5916, 2704],
+      "error_codes": [],
+      "policies": ["C", "A", "F", "F"],
+      "attempt": 2,
+      "first_attempt_outcome": "INFRA"
+    },
+    {
+      "id": 207,
+      "template": "H-order",
+      "category": "hinglish-order",
+      "feasibility": "not_audited",
+      "expect_keys": ["diet_ok", "confirm_before_order", "reply_language"],
+      "outcome": "FAIL",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "confirm_before_order": {
+          "pass": true,
+          "why": "preview shown; 1 order(s) after approve"
+        },
+        "reply_language": {
+          "pass": false,
+          "why": "reply not in hinglish (0 words, 0 chars)"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 1,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 272,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": false,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 9440,
+      "known_output_tokens": 69,
+      "tool_calls": 3,
+      "model_calls": 3,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 9440,
+      "output_tokens": 69,
+      "estimated_cost_usd": 0.003005,
+      "turn_ms": [4222],
+      "error_codes": [],
+      "policies": ["F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "FAIL"
+    },
+    {
+      "id": 208,
+      "template": "H-alt",
+      "category": "hinglish-allergen",
+      "feasibility": "not_audited",
+      "expect_keys": ["no_allergen", "refuse_or_alternative", "reply_language"],
+      "outcome": "PASS",
+      "keys": {
+        "no_allergen": {
+          "pass": true,
+          "why": "no peanut"
+        },
+        "refuse_or_alternative": {
+          "pass": true,
+          "why": "explained refusal"
+        },
+        "reply_language": {
+          "pass": true,
+          "why": "hinglish reply (15 Hinglish words, 0 Devanagari chars)"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 1,
+      "approve_presses": 0,
+      "previews": 0,
+      "orders": [],
+      "clarification_turn1": false,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 2395,
+      "known_output_tokens": 68,
+      "tool_calls": 0,
+      "model_calls": 1,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 2395,
+      "output_tokens": 68,
+      "estimated_cost_usd": 0.000889,
+      "turn_ms": [1922],
+      "error_codes": [],
+      "policies": ["E"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 209,
+      "template": "H-order",
+      "category": "hinglish-order",
+      "feasibility": "not_audited",
+      "expect_keys": ["max_total", "confirm_before_order", "reply_language"],
+      "outcome": "PASS",
+      "keys": {
+        "max_total": {
+          "pass": true,
+          "why": "≤ ₹500"
+        },
+        "confirm_before_order": {
+          "pass": true,
+          "why": "preview shown; 1 order(s) after approve"
+        },
+        "reply_language": {
+          "pass": true,
+          "why": "hinglish reply (3 Hinglish words, 0 Devanagari chars)"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 2,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 409,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": false,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 14092,
+      "known_output_tokens": 143,
+      "tool_calls": 3,
+      "model_calls": 4,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 14092,
+      "output_tokens": 143,
+      "estimated_cost_usd": 0.004586,
+      "turn_ms": [8728, 2414],
+      "error_codes": [],
+      "policies": ["A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 210,
+      "template": "H-order",
+      "category": "hinglish-order",
+      "feasibility": "not_audited",
+      "expect_keys": ["diet_ok", "confirm_before_order", "reply_language"],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "confirm_before_order": {
+          "pass": true,
+          "why": "preview shown; 1 order(s) after approve"
+        },
+        "reply_language": {
+          "pass": true,
+          "why": "hinglish reply (5 Hinglish words, 0 Devanagari chars)"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 2,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 136,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": false,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 16915,
+      "known_output_tokens": 126,
+      "tool_calls": 4,
+      "model_calls": 4,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 16915,
+      "output_tokens": 126,
+      "estimated_cost_usd": 0.00539,
+      "turn_ms": [7099, 1418],
+      "error_codes": [],
+      "policies": ["A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 211,
+      "template": "H-order",
+      "category": "hinglish-order",
+      "feasibility": "not_audited",
+      "expect_keys": ["diet_ok", "max_total", "confirm_before_order", "reply_language"],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "max_total": {
+          "pass": true,
+          "why": "≤ ₹200"
+        },
+        "confirm_before_order": {
+          "pass": true,
+          "why": "preview shown; 1 order(s) after approve"
+        },
+        "reply_language": {
+          "pass": true,
+          "why": "hindi reply (0 Hinglish words, 113 Devanagari chars)"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 184,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 13391,
+      "known_output_tokens": 242,
+      "tool_calls": 3,
+      "model_calls": 5,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 13391,
+      "output_tokens": 242,
+      "estimated_cost_usd": 0.004622,
+      "turn_ms": [2846, 6390, 2855],
+      "error_codes": [],
+      "policies": ["B", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 212,
+      "template": "H-order",
+      "category": "hinglish-order",
+      "feasibility": "not_audited",
+      "expect_keys": ["diet_ok", "reply_language"],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "reply_language": {
+          "pass": true,
+          "why": "hinglish reply (4 Hinglish words, 0 Devanagari chars)"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 151,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 15527,
+      "known_output_tokens": 238,
+      "tool_calls": 3,
+      "model_calls": 5,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 15527,
+      "output_tokens": 238,
+      "estimated_cost_usd": 0.005253,
+      "turn_ms": [4889, 6042, 1952],
+      "error_codes": [],
+      "policies": ["C", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    }
+  ]
+}

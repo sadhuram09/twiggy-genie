@@ -354,7 +354,8 @@ textarea:focus {
   gap: 6px;
 }
 .segmented label,
-.field .chip {
+.field .chip,
+.filter-allergens .chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -676,7 +677,7 @@ textarea:focus {
   height: 100%;
   height: 100dvh;
 }
-.app:has(.main:not(.main-chat)) {
+.app:has(.main:not(.main-chat):not(.main-browse)) {
   grid-template-columns: 260px minmax(0, 1fr);
   grid-template-areas:
     'top top'
@@ -1875,7 +1876,7 @@ meter {
   .app {
     grid-template-columns: 232px minmax(0, 1fr) 300px;
   }
-  .app:has(.main:not(.main-chat)) {
+  .app:has(.main:not(.main-chat):not(.main-browse)) {
     grid-template-columns: 232px minmax(0, 1fr);
   }
   .pill-sub {
@@ -1886,19 +1887,19 @@ meter {
 /* Small laptops (1024–1279px) on the chat page: the navigation becomes a drawer so the
    conversation keeps a readable width next to the cart. */
 @media (min-width: 1024px) and (max-width: 1279px) {
-  .app:has(.main-chat) {
+  .app:has(.main-chat, .main-browse) {
     grid-template-columns: minmax(0, 1fr) 300px;
     grid-template-areas:
       'top top'
       'main cart';
   }
-  .app:has(.main-chat) .nav-toggle {
+  .app:has(.main-chat, .main-browse) .nav-toggle {
     display: inline-flex !important;
   }
-  .app:has(.main-chat) .nav-drawer-head {
+  .app:has(.main-chat, .main-browse) .nav-drawer-head {
     display: flex !important;
   }
-  .app:has(.main-chat) .sidebar {
+  .app:has(.main-chat, .main-browse) .sidebar {
     position: fixed;
     top: 0;
     bottom: 0;
@@ -1910,11 +1911,11 @@ meter {
     transform: translateX(-100%);
     visibility: hidden;
   }
-  .app.nav-open:has(.main-chat) .sidebar {
+  .app.nav-open:has(.main-chat, .main-browse) .sidebar {
     transform: none;
     visibility: visible;
   }
-  .app.nav-open:has(.main-chat) .scrim {
+  .app.nav-open:has(.main-chat, .main-browse) .scrim {
     display: block;
     position: fixed;
     inset: 0;
@@ -1926,7 +1927,7 @@ meter {
 /* Tablet and below: sidebar and cart become drawers. */
 @media (max-width: 1023px) {
   .app,
-  .app:has(.main:not(.main-chat)) {
+  .app:has(.main:not(.main-chat):not(.main-browse)) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
       'top'
@@ -2230,5 +2231,158 @@ meter {
   }
   .order-id summary {
     min-height: 44px;
+  }
+}
+
+/* ─── M7A: manual browsing, suggestions, voice ───────────────────────────── */
+.browse-head h1 {
+  margin-bottom: 4px;
+}
+.badge-manual {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 8px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--amber-100);
+  color: #7a3f05;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.for-you {
+  display: grid;
+  gap: 20px;
+  margin: 16px 0 24px;
+}
+.for-you {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.pick-section h2,
+.results-h {
+  font-size: 1.05rem;
+  margin: 0 0 4px;
+}
+.dish-why {
+  margin: 2px 0 4px;
+  font-size: 0.8rem;
+  color: var(--green-700);
+}
+.filters {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  margin-bottom: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.filter-search {
+  display: flex;
+  gap: 8px;
+}
+.filter-search input {
+  flex: 1;
+  min-width: 0;
+}
+.filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 10px;
+}
+.filter-grid label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.filter-allergens {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.filter-allergens legend {
+  font-size: 0.85rem;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.filter-allergens .chip.on {
+  background: var(--amber-100);
+  border-color: var(--amber-500);
+  color: #7a3f05;
+}
+.filter-allergens .chip:focus-within {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.browse-results {
+  display: grid;
+  gap: 8px;
+}
+.switch-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-weight: 500;
+}
+.switch-row input {
+  margin-top: 4px;
+  width: 18px;
+  height: 18px;
+}
+.voice-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  align-self: center;
+}
+.voice-tools .icon-btn {
+  min-width: 40px;
+  min-height: 40px;
+}
+.mic-on {
+  background: var(--red-700, #b42318) !important;
+  color: #fff !important;
+  border-radius: 999px;
+  animation: mic-pulse 1.4s ease-in-out infinite;
+}
+@keyframes mic-pulse {
+  50% {
+    box-shadow: 0 0 0 6px rgba(180, 35, 24, 0.18);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mic-on {
+    animation: none;
+  }
+}
+.voice-lang {
+  width: auto;
+  min-height: 36px;
+  padding: 0 6px;
+  font-size: 0.8rem;
+}
+.voice-status {
+  margin: 0;
+  padding: 0 24px;
+  font-size: 0.8rem;
+  color: var(--ink-2);
+  min-height: 0;
+}
+.voice-status:empty {
+  display: none;
+}
+@media (max-width: 599px) {
+  .composer {
+    flex-wrap: wrap;
+  }
+  .composer textarea {
+    flex: 1 1 100%;
+    order: -1;
+  }
+  .voice-tools {
+    flex: 1;
   }
 }

@@ -9,6 +9,7 @@ import { DEFAULT_COMMERCE_CONFIG } from './context.js';
 import { MenuService } from './menu.js';
 import { OrderService } from './orders.js';
 import { ProfileService } from './profile.js';
+import { SuggestionService } from './suggestions.js';
 
 /** Wires the domain services once; REST (M2) and MCP (M3) share these same instances. */
 export function createCommerceServices(input: {
@@ -22,10 +23,12 @@ export function createCommerceServices(input: {
     clock: input.clock ?? (() => new Date()),
     config: { ...DEFAULT_COMMERCE_CONFIG, ...input.config },
   };
+  const menus = new MenuService(deps, input.catalog);
   return {
     auth: new AuthService(deps),
     profiles: new ProfileService(deps),
-    menus: new MenuService(deps, input.catalog),
+    menus,
+    suggestions: new SuggestionService(deps, input.catalog, menus),
     carts: new CartService(deps),
     checkout: new CheckoutService(deps),
     orders: new OrderService(deps),

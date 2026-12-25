@@ -172,6 +172,7 @@ export interface Profile {
   recorded_allergen_tokens: string[];
   unverifiable_allergens: string[];
   default_budget_inr: number | null;
+  use_order_history: boolean;
   version: number;
   delivery: { address_basis: string; address_label: string; simulated: boolean };
   addresses: Address[];

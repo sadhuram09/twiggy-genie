@@ -405,7 +405,9 @@ describe('daily model quota (M6 incident: both free daily quotas ran out)', () =
     );
     expect(f).toMatchObject({ code: 'RATE_LIMITED', daily: true });
     expect(f.message).toMatch(/daily AI quota is used up; it resets at about 1:30\s?pm IST/i);
-    expect(f.message).toMatch(/checkout and order tracking still work/);
+    expect(f.message).toMatch(
+      /Browse the menu manually, and your cart, checkout and order tracking/,
+    );
     expect(nextPacificMidnight(now).toISOString()).toBe('2026-12-25T08:00:00.000Z');
     // Summer time: midnight PDT is 07:00 UTC.
     expect(nextPacificMidnight(new Date('2026-07-01T12:00:00Z')).toISOString()).toBe(
@@ -419,5 +421,44 @@ describe('daily model quota (M6 incident: both free daily quotas ran out)', () =
     );
     expect(f).toMatchObject({ code: 'RATE_LIMITED', daily: false });
     expect(f.message).toMatch(/in a minute/);
+  });
+});
+
+describe('provider fallback chain configuration (M7A)', () => {
+  it('parses GENIE_FALLBACKS and skips entries whose key is missing, without calling anyone', async () => {
+    const { parseFallbackList, resolveProvider, modelChain } =
+      await import('../../src/server/genie/provider.js');
+    expect(parseFallbackList('google:gemini-3.1-flash-lite, groq:llama-3.3-70b-versatile')).toEqual(
+      [
+        { provider: 'google', modelId: 'gemini-3.1-flash-lite' },
+        { provider: 'groq', modelId: 'llama-3.3-70b-versatile' },
+      ],
+    );
+    expect(() => parseFallbackList('openai:gpt')).toThrow();
+    const env = { GOOGLE_GENERATIVE_AI_API_KEY: 'test-key-not-real' };
+    const r = resolveProvider(
+      {
+        GENIE_PROVIDER: 'google',
+        GENIE_MODEL: 'gemini-3.5-flash-lite',
+        GENIE_FALLBACK_MODEL: 'gemini-3.1-flash-lite',
+        GENIE_FALLBACKS: 'groq:llama-3.3-70b-versatile',
+      },
+      env,
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(modelChain(r.value).map((m) => `${m.provider}:${m.modelId}`)).toEqual([
+      'google:gemini-3.5-flash-lite',
+      'google:gemini-3.1-flash-lite',
+    ]);
+    expect(r.skipped).toEqual(['groq:llama-3.3-70b-versatile (no GROQ_API_KEY)']);
+    const both = resolveProvider(
+      { GENIE_PROVIDER: 'google', GENIE_MODEL: 'a', GENIE_FALLBACKS: 'groq:b,google:a' },
+      { ...env, GROQ_API_KEY: 'test-key-not-real' },
+    );
+    expect(both.ok && modelChain(both.value).map((m) => `${m.provider}:${m.modelId}`)).toEqual([
+      'google:a',
+      'groq:b',
+    ]);
   });
 });

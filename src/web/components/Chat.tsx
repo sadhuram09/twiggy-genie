@@ -9,7 +9,9 @@ import { DIET_LABEL, allergenLabel, inr } from '../lib/format';
 import { href } from '../lib/router';
 import type { ActionCard, Turn } from '../lib/turns';
 import { TOOL_ICON, applyEvent, emptyAssistant, liveActionAfter, userTurn } from '../lib/turns';
-import { Button, DietMark, Icon, Notice, OrderRef, Spice } from './ui';
+import type { VoiceLang } from '../lib/voice';
+import { VOICE_LANGS, useSpeechInput, useSpeechOutput } from '../lib/voice';
+import { Button, DietMark, Icon, IconButton, Notice, OrderRef, Spice } from './ui';
 
 const SUGGESTIONS = [
   'Find something spicy under ₹300',
@@ -21,6 +23,8 @@ const SUGGESTIONS = [
 
 /** Fired by the cart panel's "Review order" button; handled here so events join the chat. */
 export const REVIEW_EVENT = 'genie:review';
+/** Set by manual browsing before it opens Genie to review the cart. */
+export const REVIEW_ON_OPEN = 'genie:review-on-open';
 
 export function Chat({
   conversationId,
@@ -58,6 +62,10 @@ export function Chat({
   );
   const [draft, setDraft] = useState('');
   const [status, setStatus] = useState('');
+  const [voiceLang, setVoiceLang] = useState<VoiceLang>('en-IN');
+  const voice = useSpeechInput(setDraft);
+  const tts = useSpeechOutput();
+  const spoken = useRef(new Set<string>());
   const abortRef = useRef<AbortController | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -173,6 +181,8 @@ export function Chat({
   const send = async (text: string) => {
     const message = text.trim();
     if (!message || busy) return;
+    voice.stop(); // a transcript is only ever sent by the user's own Send
+    tts.cancel();
     setBusy(true);
     setDraft('');
     stick.current = true;
@@ -306,6 +316,21 @@ export function Chat({
     }
   };
 
+  // Read finished replies aloud when the user has turned it on (never for history on load).
+  useEffect(() => {
+    const last = turns.at(-1);
+    if (!last || last.role !== 'assistant' || last.streaming || spoken.current.has(last.id)) return;
+    spoken.current.add(last.id);
+    if (!tts.enabled) return;
+    const extra = last.action && 'message' in last.action ? ` ${String(last.action.message)}` : '';
+    tts.speak(last.text + extra, voiceLang);
+  }, [turns, tts, voiceLang]);
+  useEffect(() => {
+    // Turns loaded from a stored conversation are history: mark them as already spoken.
+    for (const t of turns) if (!t.streaming) spoken.current.add(t.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationId]);
+
   const review = useCallback(async () => {
     if (busy) return;
     setBusy(true);
@@ -343,6 +368,12 @@ export function Chat({
     window.addEventListener(REVIEW_EVENT, on);
     return () => window.removeEventListener(REVIEW_EVENT, on);
   }, [review]);
+
+  useEffect(() => {
+    if (sessionStorage.getItem(REVIEW_ON_OPEN) !== '1') return;
+    sessionStorage.removeItem(REVIEW_ON_OPEN);
+    window.dispatchEvent(new Event(REVIEW_EVENT));
+  }, []);
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -463,15 +494,70 @@ export function Chat({
         <label htmlFor="composer-input" className="sr-only">
           Message Genie
         </label>
+        <div className="voice-tools">
+          <IconButton
+            icon="mic"
+            label={
+              voice.state === 'unsupported'
+                ? 'Voice input is not supported in this browser; please type'
+                : voice.state === 'listening' || voice.state === 'starting'
+                  ? 'Stop listening'
+                  : 'Speak your message (asks for microphone permission)'
+            }
+            className={`mic ${voice.state === 'listening' ? 'mic-on' : ''}`}
+            aria-pressed={voice.state === 'listening' || voice.state === 'starting'}
+            disabled={voice.state === 'unsupported' || busy}
+            onClick={() =>
+              voice.state === 'listening' ||
+              voice.state === 'starting' ||
+              voice.state === 'processing'
+                ? voice.stop()
+                : voice.start(voiceLang, draft)
+            }
+          />
+          <label htmlFor="voice-lang" className="sr-only">
+            Voice language
+          </label>
+          <select
+            id="voice-lang"
+            className="voice-lang"
+            value={voiceLang}
+            onChange={(e) => setVoiceLang(e.target.value as VoiceLang)}
+            disabled={voice.state === 'listening'}
+          >
+            {VOICE_LANGS.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.id === 'en-IN' ? 'EN' : 'हि'}
+              </option>
+            ))}
+          </select>
+          {tts.supported ? (
+            <IconButton
+              icon={tts.enabled ? 'speaker' : 'mute'}
+              label={tts.enabled ? 'Stop reading replies aloud' : 'Read replies aloud'}
+              aria-pressed={tts.enabled}
+              className="speak-toggle"
+              onClick={tts.toggle}
+            />
+          ) : null}
+          {tts.speaking ? (
+            <IconButton icon="stop" label="Stop speaking" onClick={tts.cancel} />
+          ) : null}
+        </div>
         <textarea
           id="composer-input"
           rows={1}
           maxLength={2000}
-          placeholder="Ask for a dish, a budget, a cuisine…"
+          placeholder={
+            voice.state === 'listening'
+              ? 'Listening… speak now'
+              : 'Ask for a dish, a budget, a cuisine…'
+          }
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onKey}
           enterKeyHint="send"
+          aria-describedby="voice-status"
         />
         {busy && abortRef.current ? (
           <Button
@@ -492,6 +578,24 @@ export function Chat({
           </Button>
         )}
       </form>
+      <p id="voice-status" className="voice-status" role="status" aria-live="polite">
+        {voice.state === 'starting'
+          ? 'Starting the microphone… your browser may ask for permission.'
+          : voice.state === 'listening'
+            ? `Listening (${VOICE_LANGS.find((l) => l.id === voiceLang)?.label}). Your words appear in the box; edit them, then press Send.`
+            : voice.state === 'processing'
+              ? 'Processing what you said…'
+              : voice.state === 'error'
+                ? voice.error
+                : ''}
+        {voice.state === 'listening' || voice.state === 'starting' ? (
+          <span className="voice-privacy">
+            {' '}
+            Your browser’s speech service may process the audio; Twiggy only receives the text you
+            send.
+          </span>
+        ) : null}
+      </p>
     </section>
   );
 }
@@ -773,14 +877,23 @@ function Trace({ turn }: { turn: Turn }) {
   );
 }
 
-function DishGrid({
+export function DishGrid({
   dishes,
   budget,
   limit,
   allergens,
   onCartChanged,
+  initial = 4,
+  reasons,
+  keepOrder = false,
 }: {
   dishes: DishCard[];
+  /** How many cards to show before "Show all". */
+  initial?: number;
+  /** Why a dish is suggested (order history, time of day), keyed by dish id. */
+  reasons?: Record<string, string>;
+  /** Keep the given order (the user chose a sort) instead of within-budget first. */
+  keepOrder?: boolean;
   /** Profile default budget per order (server value): a soft preference. */
   budget: number | null;
   /** Hard spending limit stated in this conversation (server state), if any. */
@@ -789,8 +902,8 @@ function DishGrid({
   onCartChanged: () => Promise<void>;
 }) {
   const [showAll, setShowAll] = useState(false);
-  const ordered = budgetFirst(dishes, budget);
-  const shown = showAll ? ordered : ordered.slice(0, 4);
+  const ordered = keepOrder ? dishes : budgetFirst(dishes, budget);
+  const shown = showAll ? ordered : ordered.slice(0, initial);
   return (
     <div className="dishes">
       <div className="dish-grid">
@@ -802,6 +915,7 @@ function DishGrid({
             limit={limit}
             allergens={allergens}
             onCartChanged={onCartChanged}
+            reason={reasons?.[d.dish_id] ?? null}
           />
         ))}
       </div>
@@ -811,7 +925,7 @@ function DishGrid({
           order preview.
         </p>
       ) : null}
-      {dishes.length > 4 ? (
+      {dishes.length > initial ? (
         <button
           type="button"
           className="link small"
@@ -831,7 +945,9 @@ function DishTile({
   limit,
   allergens,
   onCartChanged,
+  reason,
 }: {
+  reason: string | null;
   dish: DishCard;
   budget: number | null;
   limit: number | null;
@@ -873,6 +989,7 @@ function DishTile({
           {dish.restaurant.name}
           {dish.restaurant.cuisine ? ` · ${dish.restaurant.cuisine}` : ''}
         </p>
+        {reason ? <p className="dish-why">{reason}</p> : null}
         <div className="dish-price-row">
           <strong className="price">{inr(dish.price_inr)}</strong>
           {fit ? <span className={`budget-fit budget-${fit.tone}`}>{fit.label}</span> : null}

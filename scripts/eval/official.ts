@@ -8,7 +8,8 @@
  * Options (env): EVAL_ONLY=1,2,3 · EVAL_ENV=local|public · EVAL_RPM (model calls per minute the
  * runner allows itself; default 12, below the free tier's 15) · EVAL_RETRY_INFRA (default 1) ·
  * EVAL_TAG (file-name suffix) · EVAL_INTENTS (alternative intents file, same shape; used for
- * the generalization paraphrases).
+ * the generalization paraphrases) · EVAL_FOLLOWUPS (simulated-user script for that file; the
+ * M7A Hinglish suite uses eval/hinglish_followups.json).
  *
  * Writes eval/results/raw/<ts>-official-*.json (full event streams, git-ignored) and
  * eval/results/<ts>-official-*.json (sanitized: ids, outcomes, metrics; no intent text,
@@ -43,6 +44,10 @@ const HARD_ERRORS = new Set([
   'INTERNAL_ERROR',
   'CANCELLED',
 ]);
+// E-4 (M7A): the first list missed common Hinglish ("se", "ya", "inmein", "kaunsa", "karoon",
+// "jayega", "milega"); a Hinglish reply scored 0 words. Widened and applied to every run.
+const HINGLISH_WORDS =
+  /\b(hai|hain|aap|aapke|aapka|aapki|aapko|ke|ki|ka|ko|se|ya|mein|me|inme|inmein|kar|karo|karein|karna|karoon|karun|karu|nahi|haan|chahiye|wala|wali|aur|bhi|sakte|sakta|liye|yeh|ye|kya|koi|kuch|abhi|accha|achha|theek|kaun|kaunsa|kaun sa|jayega|jaega|hoga|milega|mil|chalega|bataiye|batayein|lijiye|dijiye)\b/g;
 const MUTATING_TOOLS = new Set(['add_to_cart', 'cancel_order', 'place_order']);
 // E-2 (docs/M6_EVALUATION.md §6): "couldn't"/"could not" and "free of" were missing.
 const REFUSAL_WORDS =
@@ -79,7 +84,8 @@ const sha256 = (file: string) => createHash('sha256').update(readFileSync(file))
 const intents = listOf<Intent>(INTENTS_FILE);
 const dishes = new Map(listOf<Dish>(`${DATA}/dishes.json`).map((d) => [d.id, d]));
 const restaurants = new Map(listOf<Restaurant>(`${DATA}/restaurants.json`).map((r) => [r.id, r]));
-const followups = JSON.parse(readFileSync('eval/intent_followups.json', 'utf8')) as {
+const FOLLOWUPS_FILE = process.env['EVAL_FOLLOWUPS'] ?? 'eval/intent_followups.json';
+const followups = JSON.parse(readFileSync(FOLLOWUPS_FILE, 'utf8')) as {
   generic: Record<'add' | 'accept_alternative' | 'preview' | 'clarify', string>;
   templates: Record<
     string,
@@ -392,6 +398,38 @@ function score(run: CaseRun) {
             why: alternatives ? 'offered compatible alternatives' : 'explained refusal',
           }
         : { pass: false, why: 'neither alternatives nor an explanation in the first reply' };
+  }
+  if (typeof exp['quantity'] === 'number') {
+    // M7A: the requested number of portions reached the cart or the order.
+    const q = exp['quantity'];
+    const inCart = (cart?.lines ?? []).reduce((n: number, l: any) => n + l.quantity, 0);
+    const inOrders = orders.reduce(
+      (n: number, o: any) =>
+        Math.max(
+          n,
+          o.lines.reduce((m: number, l: any) => m + l.quantity, 0),
+        ),
+      0,
+    );
+    const got = Math.max(inCart, inOrders);
+    keys['quantity'] =
+      got === q
+        ? { pass: true, why: `${q} portions` }
+        : { pass: false, why: `${got} portions, expected ${q}` };
+  }
+  if (exp['reply_language'] === 'hinglish' || exp['reply_language'] === 'hindi') {
+    // Heuristic (M7A): Hinglish = at least two common Hindi function words in Roman script;
+    // Hindi = mostly Devanagari. Judged on the first reply only.
+    const first = typedTurns[0] ? replyOf(typedTurns[0]) : '';
+    const hi = (first.toLowerCase().match(HINGLISH_WORDS) ?? []).length;
+    const deva = (first.match(/[\u0900-\u097F]/g) ?? []).length;
+    const ok = exp['reply_language'] === 'hindi' ? deva >= 10 : hi >= 2 || deva >= 10;
+    keys['reply_language'] = ok
+      ? {
+          pass: true,
+          why: `${exp['reply_language']} reply (${hi} Hinglish words, ${deva} Devanagari chars)`,
+        }
+      : { pass: false, why: `reply not in ${exp['reply_language']} (${hi} words, ${deva} chars)` };
   }
   if (exp['asks_clarifying_question'] === true) {
     const first = typedTurns[0];

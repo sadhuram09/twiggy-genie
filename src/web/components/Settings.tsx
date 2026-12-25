@@ -77,6 +77,7 @@ export function Settings({
       </form>
 
       <Addresses profile={profile} onProfile={onProfile} />
+      <HistoryToggle profile={profile} onProfile={onProfile} />
       <Sessions onSignedOut={onSignedOut} />
     </section>
   );
@@ -213,6 +214,52 @@ function Sessions({ onSignedOut }: { onSignedOut: () => void }) {
           Sign out everywhere
         </Button>
       </div>
+    </div>
+  );
+}
+
+/** M7A: lets the user turn history-based suggestions off (and on again). */
+function HistoryToggle({
+  profile,
+  onProfile,
+}: {
+  profile: Profile;
+  onProfile: (p: Profile) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const toggle = async (on: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api<{ profile: Profile }>('PATCH', '/profile', { use_order_history: on });
+      onProfile(r.profile);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not save this setting.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="panel">
+      <h2>Suggestions from your orders</h2>
+      <label className="switch-row">
+        <input
+          type="checkbox"
+          checked={profile.use_order_history}
+          disabled={busy}
+          onChange={(e) => void toggle(e.target.checked)}
+        />
+        <span>
+          Use my delivered orders to suggest dishes (Browse page and when I ask Genie for a
+          recommendation or a repeat)
+        </span>
+      </label>
+      <p className="hint">
+        Only your own orders are used. Suggestions are rechecked against your current diet,
+        allergies, budget and open restaurants, and nothing is ever ordered automatically.
+      </p>
+      {error ? <p className="field-error">{error}</p> : null}
     </div>
   );
 }

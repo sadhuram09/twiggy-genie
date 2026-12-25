@@ -13,29 +13,63 @@ export type PendingKind = 'final_order' | 'approvals' | 'cancel_order' | 'replac
 
 const words = (s: string): ReadonlySet<string> => new Set(s.trim().split(/\s+/));
 
-const FILLER = words('please pls plz thanks thank you ji kindly now just');
+const FILLER = words('please pls plz thanks thank you ji kindly now just abhi bas');
 /** Every token of an approving reply must come from this set ... */
 const APPROVE_TOKENS = words(`
   yes yeah yep yup yess sure ok okay k confirm confirmed approve approved proceed go ahead
   place the my it this order do i that is fine good correct right looks all set absolutely
-  definitely haan han ha theek thik hai kar karo de`);
+  definitely haan han ha haanji theek thik hai kar karo de kardo bilkul chalega chalo sahi
+  confirmed hua`);
 /** ... and at least one of these must be present. */
 const AFFIRM_CORE = words(`
   yes yeah yep yup yess sure ok okay k confirm confirmed approve approved proceed go place do
-  correct fine absolutely definitely haan han ha theek thik karo`);
+  correct fine absolutely definitely haan han ha haanji theek thik karo kardo bilkul chalega`);
 const NEGATION = words(`
-  no nope nah not dont don't never stop wait later hold nahi nahin mat abort cancel decline
-  reject`);
+  no nope nah not dont don't never stop wait later hold nahi nahin nhi na mat abort cancel
+  decline reject ruko rukiye rehne baad`);
 const CONDITION = words(
-  'if but unless only when except provided after before maybe perhaps probably',
+  'if but unless only when except provided after before maybe perhaps probably agar lekin magar par pr sirf tabhi warna shayad jab',
 );
 const CHANGE = words(`
   make change add remove swap replace instead cheaper less more without extra another
-  different two three four five double half spicy mild bigger smaller other switch`);
+  different two three four five double half spicy mild bigger smaller other switch badlo teen
+  char chaar paanch
+  badal hatao hata kam zyada jyada teekha tikha bina dusra doosra aur jagah`);
 const CANCEL_WORDS = words('cancel cancelled');
 
+/** Common Devanagari words, so a Hindi reply is read the same way as its Hinglish form. */
+const DEVANAGARI: Readonly<Record<string, string>> = {
+  हाँ: 'haan',
+  हां: 'haan',
+  हा: 'haan',
+  जी: 'ji',
+  ठीक: 'theek',
+  है: 'hai',
+  करो: 'karo',
+  कर: 'kar',
+  दो: 'do',
+  नहीं: 'nahi',
+  नही: 'nahi',
+  ना: 'na',
+  मत: 'mat',
+  अगर: 'agar',
+  लेकिन: 'lekin',
+  पर: 'par',
+  सिर्फ: 'sirf',
+  बदलो: 'badlo',
+  कम: 'kam',
+  ज़्यादा: 'zyada',
+  ज्यादा: 'zyada',
+  रुको: 'ruko',
+  बाद: 'baad',
+  बिल्कुल: 'bilkul',
+  ऑर्डर: 'order',
+  कन्फर्म: 'confirm',
+};
+
 export function tokens(text: string): string[] {
-  return text
+  const latin = text.replace(/[\u0900-\u097F]+/g, (w) => ` ${DEVANAGARI[w] ?? 'xdeva'} `);
+  return latin
     .toLowerCase()
     .normalize('NFKC')
     .replace(/[’`]/g, "'")
@@ -56,7 +90,13 @@ export function classifyReply(text: string, pending: PendingKind): ReplyKind {
   const changes = all.filter((w) => CHANGE.has(w));
   const hasDigit = all.some((w) => /\d/.test(w));
 
-  if (changes.length > 0 || hasDigit) return 'modify';
+  // Hindi numbers: "do kar do" is "make it two", not "do it"; "ek aur" is "one more".
+  const joined = ` ${all.join(' ')} `;
+  const hindiQuantity =
+    / (ek|do|teen|char|chaar|paanch|panch) (kar|karo|kardo|plate|plates|piece|pieces|wala|wali|aur|more|ho) /.test(
+      joined,
+    ) || all.filter((w) => w === 'do').length > 1;
+  if (changes.length > 0 || hasDigit || hindiQuantity) return 'modify';
   if (negations.length > 0) return 'decline';
   if (all.some((w) => CONDITION.has(w)) || all.includes('?')) return 'other';
   const allowed = (w: string) => APPROVE_TOKENS.has(w) || (isCancel && CANCEL_WORDS.has(w));
@@ -75,6 +115,10 @@ export function extractSpendingLimit(text: string): number | null {
   // Not a money amount: "under 30 minutes", "within 5 km", "for 4 people".
   const notMoney = String.raw`(?!\s*(?:min|mins|minutes?|hrs?|hours?|km|kms|kilomet\w*|people|persons?|%|stars?|pcs|pieces?|plates?)\b)`;
   const patterns = [
+    // Hinglish: "300 ke andar", "300 se kam", "₹300 tak", "500 se zyada nahi".
+    new RegExp(
+      String.raw`${cur}(\d{2,6})\s*(?:rs\.?|rupees?|rupaye|rupay|inr)?\s*(?:ke andar|ke under|ke neeche|ke niche|se kam|se neeche|se niche|tak|se zyada nahi|se jyada nahi|max)\b`,
+    ),
     new RegExp(
       String.raw`\b(?:under|below|less than|within|max(?:imum)?|up ?to|not more than|no more than|budget(?: of| is)?|at most|cap(?: of)?)\s*(?:of\s*)?${cur}(\d{2,6})\b${notMoney}`,
     ),

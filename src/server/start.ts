@@ -12,7 +12,7 @@ import { createLogger } from './logger.js';
 import { GenieAgent } from './genie/agent.js';
 import { DEFAULT_LIMITS } from './genie/agent.js';
 import type { GenieProvider } from './genie/provider.js';
-import { resolveProvider } from './genie/provider.js';
+import { modelChain, resolveProvider } from './genie/provider.js';
 import { ConversationStore } from './genie/store.js';
 import { ConfirmationVault } from './genie/vault.js';
 import { createMcpRoute, createUnavailableMcpRoute } from './mcp/http.js';
@@ -131,6 +131,12 @@ export function startServer(opts: StartOptions = {}): void {
     ? ({ ok: true, value: opts.genieProvider } as const)
     : resolveProvider(config);
   if (!resolved.ok) logger.warn('genie language model not configured', { reason: resolved.reason });
+  else {
+    logger.info('genie model chain', {
+      models: modelChain(resolved.value).map((m) => `${m.provider}:${m.modelId}`),
+      ...('skipped' in resolved && resolved.skipped ? { skipped: resolved.skipped } : {}),
+    });
+  }
   const genieStore = db
     ? new ConversationStore(db, () => new Date(), config.GENIE_RETENTION_DAYS)
     : null;
@@ -156,6 +162,10 @@ export function startServer(opts: StartOptions = {}): void {
               turnTimeoutMs: config.GENIE_TURN_TIMEOUT_MS,
             },
             logger: logger.child({ component: 'genie' }),
+            suggest: async (userId) => ({
+              time: await services.suggestions.forTime(userId),
+              history: await services.suggestions.fromHistory(userId),
+            }),
           }),
           store: genieStore,
           status: {

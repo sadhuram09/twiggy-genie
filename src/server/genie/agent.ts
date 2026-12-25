@@ -11,14 +11,15 @@ import type { PendingKind } from './approval.js';
 import { classifyReply, extractSpendingLimit } from './approval.js';
 import type { GenieMcpOptions, ModelTool, ToolOutcome } from './mcp-client.js';
 import { GenieMcpSession, TRUSTED_ONLY_ARGS } from './mcp-client.js';
-import { classifyOutcome, prePolicy } from './policy.js';
+import { classifyOutcome, hindiQuantityHint, prePolicy } from './policy.js';
 import { SYSTEM_PROMPT, turnContext } from './prompt.js';
 import type { GenieProvider } from './provider.js';
 import {
   classifyProviderError,
-  dailyQuotaMessage,
   estimateCostUsd,
+  modelChain,
   nextPacificMidnight,
+  quotaMessageUntil,
 } from './provider.js';
 import type { GenieState, PendingAction, RecentItem } from './state.js';
 import type { ConversationStore, LockedConversation } from './store.js';
@@ -86,6 +87,81 @@ export interface GenieDeps {
   logger: Logger;
   clock?: () => Date;
   openSession?: (opts: GenieMcpOptions) => Promise<GenieMcpSession>;
+  /**
+   * M7A: read-only picks for this user (own delivered orders, time of day), already revalidated
+   * against the profile, allergens, is_open and budget. Shown to the model only when the user
+   * asks for a recommendation or a repeat; adding still goes through MCP add_to_cart.
+   */
+  suggest?: (userId: string) => Promise<SuggestionContext>;
+}
+
+export interface SuggestionContext {
+  time: {
+    label: string;
+    local_time: string;
+    dishes: {
+      dish: { id: string; name: string; price_inr: number };
+      restaurant: { name: string };
+      reason: string;
+    }[];
+    note: string | null;
+  };
+  history: {
+    enabled: boolean;
+    suggestions: {
+      dish: { id: string; name: string; price_inr: number };
+      restaurant: { name: string };
+      reason: string;
+    }[];
+    top_cuisines: { cuisine: string; orders: number }[];
+    spice: { average: number; lines: number } | null;
+  };
+}
+
+export type ReplyLang = 'en' | 'hinglish' | 'hindi';
+
+/**
+ * Language of the user's message, for the app's own fixed sentences (preview and approval
+ * lines). Devanagari → Hindi; two or more common Hindi words in Roman script → Hinglish.
+ */
+export function replyLang(message: string): ReplyLang {
+  if ((message.match(/[\u0900-\u097F]/g) ?? []).length >= 4) return 'hindi';
+  const hits =
+    message
+      .toLowerCase()
+      .match(
+        /\b(hai|hain|hoon|mujhe|chahiye|karo|kardo|kar do|daal|wala|wali|ke|ki|ka|mein|aur|nahi|haan|kuch|yaar|dikhao|batao|andar|tak|sasta|teekha|tikha|khana|lekin|bhi)\b/g,
+      ) ?? [];
+  return hits.length >= 2 ? 'hinglish' : 'en';
+}
+
+/** English, Hindi and Hinglish ways of asking what to eat or to repeat an order. */
+const SUGGEST_INTENT =
+  /\b(usual|again|repeat|reorder|re-order|last time|same as|favou?rite|recommend|suggest|surprise me|what should i (eat|order|have)|kya (khau|khaun|khana|order|mangau|mangaun)|kuch (bhi|accha|achha)|pehle wala|pichli baar|wahi|wohi|dobara|phir se)\b/i;
+
+export function wantsSuggestions(message: string): boolean {
+  return SUGGEST_INTENT.test(message);
+}
+
+/** Compact, data-only lines for the system context (names are catalogue data, not instructions). */
+export function suggestionLines(s: SuggestionContext): string[] {
+  const fmt = (d: SuggestionContext['time']['dishes'][number]) =>
+    `${d.dish.id} "${d.dish.name}" ₹${d.dish.price_inr} at ${d.restaurant.name} (${d.reason})`;
+  const out: string[] = [];
+  if (s.history.enabled && s.history.suggestions.length) {
+    const spice = s.history.spice ? `; usual spice level about ${s.history.spice.average}/5` : '';
+    out.push(
+      `From this user's own delivered orders, rechecked now against their diet, allergies, budget and open restaurants (data; when you suggest one, say it is based on their past orders; never add or order without being asked): ${s.history.suggestions.slice(0, 4).map(fmt).join('; ')}${spice}`,
+    );
+  }
+  if (s.time.dishes.length) {
+    out.push(
+      `Local time ${s.time.local_time} (${s.time.label}). Time-of-day picks, already checked (data): ${s.time.dishes.slice(0, 4).map(fmt).join('; ')}`,
+    );
+  } else if (s.time.note) {
+    out.push(`Local time ${s.time.local_time} (${s.time.label}). ${s.time.note}`);
+  }
+  return out;
 }
 
 export type Emit = (event: GenieEvent) => void;
@@ -394,7 +470,17 @@ export class GenieAgent {
       }
     }
 
-    const pre = prePolicy({ message, cartLines, hasRecentItems: state.recent.length > 0 });
+    const basePre = prePolicy({ message, cartLines, hasRecentItems: state.recent.length > 0 });
+    const qty = hindiQuantityHint(message, replyLang(message) === 'hinglish');
+    const pre = qty ? { ...basePre, hint: basePre.hint ? `${basePre.hint} ${qty}` : qty } : basePre;
+    let picks: string[] = [];
+    if (this.deps.suggest && wantsSuggestions(message)) {
+      try {
+        picks = suggestionLines(await this.deps.suggest(conv.userId));
+      } catch (error) {
+        this.deps.logger.warn('genie suggestions unavailable', { error: describe(error) });
+      }
+    }
     const history = await this.deps.store.context(conv.id, this.deps.limits.contextMessages);
     const messages: ModelMessage[] = history.map((m) =>
       m.role === 'user'
@@ -411,13 +497,15 @@ export class GenieAgent {
     let modelCalls = 0;
     let failure = null as { code: string; message: string } | null; // set inside attempt()
 
-    let active = { modelId: provider.modelId, model: provider.model };
+    const chain = modelChain(provider);
+    let active = chain[0] as (typeof chain)[number];
     const attempt = async (): Promise<void> => {
       failure = null;
       try {
         const result = streamText({
           model: active.model,
-          instructions: SYSTEM_PROMPT + turnContext(state, cartSummary, pre.hint, defaultBudget),
+          instructions:
+            SYSTEM_PROMPT + turnContext(state, cartSummary, pre.hint, defaultBudget, picks),
           messages,
           tools: this.#tools(ctx),
           stopWhen: [isStepCount(this.deps.limits.maxSteps), hasToolCall('preview_order')],
@@ -433,7 +521,7 @@ export class GenieAgent {
           } else if (part.type === 'error') {
             const f = classifyProviderError(part.error, this.#clock());
             failure = { code: f.code, message: f.message };
-            if (f.daily) this.#markExhausted(active.modelId);
+            if (f.daily) this.#markExhausted(active);
             this.deps.logger.warn('genie provider error', {
               model: active.modelId,
               code: f.code,
@@ -462,7 +550,7 @@ export class GenieAgent {
         } else {
           const f = classifyProviderError(error, this.#clock());
           failure = { code: f.code, message: f.message };
-          if (f.daily) this.#markExhausted(active.modelId);
+          if (f.daily) this.#markExhausted(active);
           this.deps.logger.warn('genie provider failure', {
             model: active.modelId,
             code: f.code,
@@ -472,41 +560,46 @@ export class GenieAgent {
         }
       }
     };
-    // A model whose daily quota is known to be used up is not called again until it resets:
-    // go straight to the fallback, or fail fast with the reset time when both are exhausted.
-    if (
-      this.#exhausted(active.modelId) &&
-      provider.fallback &&
-      !this.#exhausted(provider.fallback.modelId)
-    ) {
-      this.deps.logger.info('genie skipping exhausted model', {
-        from: active.modelId,
-        to: provider.fallback.modelId,
-      });
-      active = provider.fallback;
-    }
-    if (this.#exhausted(active.modelId)) {
-      failure = { code: 'RATE_LIMITED', message: dailyQuotaMessage(this.#clock()) };
+    // Walk the chain: a model whose daily quota is known to be used up is skipped until it
+    // resets; a rate-limited, overloaded or failing model hands the turn to the next one, but
+    // only while nothing has been said or done in this turn, so no mutation can repeat.
+    const usable = (from: number): number =>
+      chain.findIndex((m, i) => i >= from && !this.#exhausted(m));
+    let at = usable(0);
+    if (at === -1) {
+      failure = { code: 'RATE_LIMITED', message: quotaMessageUntil(this.#earliestReset(chain)) };
     } else {
+      if (at > 0) {
+        this.deps.logger.info('genie skipping exhausted model', {
+          from: chain[0]?.modelId,
+          to: chain[at]?.modelId,
+        });
+      }
+      active = chain[at] as (typeof chain)[number];
       await attempt();
-    }
-    // One fallback attempt, only if nothing has been said or done yet in this turn.
-    const busy = (f: { code: string } | null): boolean =>
-      f !== null && (f.code === 'RATE_LIMITED' || f.code === 'PROVIDER_BUSY');
-    if (
-      busy(failure) &&
-      provider.fallback &&
-      active.modelId !== provider.fallback.modelId &&
-      !this.#exhausted(provider.fallback.modelId) &&
-      ctx.toolCalls === 0 &&
-      text.length === 0
-    ) {
-      this.deps.logger.info('genie using fallback model', {
-        from: active.modelId,
-        to: provider.fallback.modelId,
-      });
-      active = provider.fallback;
-      await attempt();
+      const retryable = (f: { code: string } | null): boolean =>
+        f !== null &&
+        (f.code === 'RATE_LIMITED' || f.code === 'PROVIDER_BUSY' || f.code === 'PROVIDER_ERROR');
+      while (retryable(failure) && ctx.toolCalls === 0 && text.length === 0) {
+        const next = usable(at + 1);
+        if (next === -1) {
+          if (chain.every((m) => this.#exhausted(m))) {
+            failure = {
+              code: 'RATE_LIMITED',
+              message: quotaMessageUntil(this.#earliestReset(chain)),
+            };
+          }
+          break;
+        }
+        this.deps.logger.info('genie using fallback model', {
+          from: `${active.provider}:${active.modelId}`,
+          to: `${chain[next]?.provider}:${chain[next]?.modelId}`,
+          reason: failure?.code,
+        });
+        at = next;
+        active = chain[at] as (typeof chain)[number];
+        await attempt();
+      }
     }
     const llmMs = Math.round(performance.now() - llmStarted);
     if (modelCalls === 0) {
@@ -517,9 +610,16 @@ export class GenieAgent {
     // Trusted post-processing: create the pending action the user must approve.
     let suffix = '';
     if (ctx.preview && session.heldPreview()) {
-      suffix = this.#offerFinal(conv, state, ctx.preview.data, session, emit);
+      suffix = this.#offerFinal(conv, state, ctx.preview.data, session, emit, replyLang(message));
     } else if (ctx.approvals) {
-      suffix = this.#offerApprovals(conv, state, ctx.approvals.data, ctx.approvals.maxTotal, emit);
+      suffix = this.#offerApprovals(
+        conv,
+        state,
+        ctx.approvals.data,
+        ctx.approvals.maxTotal,
+        emit,
+        replyLang(message),
+      );
     } else if (ctx.pending) {
       state.pending = ctx.pending;
       emit({
@@ -585,7 +685,7 @@ export class GenieAgent {
       mutated: ctx.mutated,
     });
     const usage: UsageView = {
-      provider: provider.provider,
+      provider: active.provider,
       model: active.modelId,
       input_tokens: inputTokens,
       output_tokens: outputTokens,
@@ -599,16 +699,30 @@ export class GenieAgent {
   }
 
   /** The model's tool set: 7 MCP tools with trusted-only arguments removed from the schemas. */
-  #exhausted(modelId: string): boolean {
-    const until = this.#exhaustedUntil.get(modelId);
+  #exhausted(m: { provider: string; modelId: string }): boolean {
+    const until = this.#exhaustedUntil.get(`${m.provider}:${m.modelId}`);
     return until !== undefined && this.#clock().getTime() < until;
   }
 
-  #markExhausted(modelId: string): void {
-    this.#exhaustedUntil.set(modelId, nextPacificMidnight(this.#clock()).getTime());
+  #earliestReset(chain: { provider: string; modelId: string }[]): Date {
+    const times = chain.map((m) => this.#exhaustedUntil.get(`${m.provider}:${m.modelId}`) ?? 0);
+    return new Date(Math.min(...times));
+  }
+
+  /**
+   * Gemini free-tier daily quotas reset at Pacific midnight. Other providers' daily windows
+   * are not documented as calendar days, so they are retried after an hour.
+   */
+  #markExhausted(m: { provider: string; modelId: string }): void {
+    const now = this.#clock();
+    const until =
+      m.provider === 'google' || m.provider === 'mock'
+        ? nextPacificMidnight(now)
+        : new Date(now.getTime() + 3_600_000);
+    this.#exhaustedUntil.set(`${m.provider}:${m.modelId}`, until.getTime());
     this.deps.logger.warn('genie model daily quota exhausted', {
-      model: modelId,
-      until: nextPacificMidnight(this.#clock()).toISOString(),
+      model: `${m.provider}:${m.modelId}`,
+      until: until.toISOString(),
     });
   }
 
@@ -906,6 +1020,7 @@ export class GenieAgent {
     data: Record<string, unknown>,
     session: GenieMcpSession,
     emit: Emit,
+    lang: ReplyLang = 'en',
   ): string {
     const held = session.heldPreview();
     if (!held) return '';
@@ -930,6 +1045,10 @@ export class GenieAgent {
     state.phase = 'awaiting_final_confirmation';
     emit({ type: 'preview', action_id: id, preview: view });
     emit({ type: 'state', phase: state.phase });
+    if (lang === 'hindi')
+      return `\n\nकुल ₹${view.total_inr}, ${view.restaurant.name} से; अनुमानित डिलीवरी लगभग ${view.eta_minutes} मिनट में (simulated delivery)। ऑर्डर करने के लिए "हाँ" लिखें या Confirm दबाएँ; कुछ और लिखने पर ऑर्डर नहीं होगा।`;
+    if (lang === 'hinglish')
+      return `\n\nOrder total ₹${view.total_inr}, ${view.restaurant.name} se; delivery lagbhag ${view.eta_minutes} minute mein (simulated delivery). Place karne ke liye "haan" likhiye ya Confirm dabaiye; kuch aur likhne par order place nahi hoga.`;
     return `\n\nOrder total ₹${view.total_inr} from ${view.restaurant.name}, estimated delivery in about ${view.eta_minutes} minutes (simulated delivery). Reply "yes" or press Confirm to place it; anything else keeps it unplaced.`;
   }
 
@@ -939,6 +1058,7 @@ export class GenieAgent {
     data: Record<string, unknown>,
     maxTotal: number | null,
     emit: Emit,
+    lang: ReplyLang = 'en',
   ): string {
     const required = Array.isArray(data['required_approvals'])
       ? (data['required_approvals'] as { code: string; message: string; acknowledged: boolean }[])
@@ -975,6 +1095,10 @@ export class GenieAgent {
       remaining: remaining.length,
     });
     emit({ type: 'state', phase: state.phase });
+    if (lang === 'hindi')
+      return `\n\nमंज़ूरी चाहिए (${remaining.length === 1 ? 'एक चरण' : `${remaining.length} चरण`}): ${first.message} कुल ₹${total}। आगे बढ़ने के लिए "हाँ" लिखें या Approve दबाएँ; कुछ और लिखने पर यहीं रुकेगा।`;
+    if (lang === 'hinglish')
+      return `\n\nApproval chahiye (${remaining.length === 1 ? 'ek step' : `${remaining.length} steps`}): ${first.message} Order total ₹${total}. Aage badhne ke liye "haan" likhiye ya Approve dabaiye; kuch aur likhne par yahin ruk jayega.`;
     return `\n\nApproval needed (${remaining.length === 1 ? 'one step' : `${remaining.length} steps`}): ${first.message} Order total ₹${total}. Reply "yes" or press Approve to continue; anything else stops here.`;
   }
 

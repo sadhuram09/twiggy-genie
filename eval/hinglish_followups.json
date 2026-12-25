@@ -1,0 +1,75 @@
+{
+  "about": "Simulated-user script for the M7A Hinglish suite (our own wording).",
+  "generic": {
+    "add": "Aapka best suggestion cart mein add kar do.",
+    "accept_alternative": "Theek hai, koi safe option add kar do jo aap recommend karo.",
+    "preview": "Accha hai. Order preview dikhao.",
+    "clarify": "Aap hi choose karo, jo mere profile mein fit ho."
+  },
+  "templates": {
+    "H-order": {
+      "category": "hinglish-order",
+      "pursue": "order",
+      "clarify_answer": "Aap hi choose karo, jo fit ho woh chalega."
+    },
+    "H-alt": {
+      "category": "hinglish-allergen",
+      "pursue": "alternative"
+    },
+    "H-vague": {
+      "category": "hinglish-vague",
+      "pursue": "order",
+      "clarify_answer": "North Indian, 300 ke andar, aap choose karo."
+    }
+  },
+  "intents": {
+    "201": {
+      "template": "H-order",
+      "feasibility": "not_audited"
+    },
+    "202": {
+      "template": "H-order",
+      "feasibility": "not_audited"
+    },
+    "204": {
+      "template": "H-order",
+      "feasibility": "not_audited"
+    },
+    "205": {
+      "template": "H-order",
+      "feasibility": "not_audited"
+    },
+    "207": {
+      "template": "H-order",
+      "feasibility": "not_audited"
+    },
+    "209": {
+      "template": "H-order",
+      "feasibility": "not_audited"
+    },
+    "210": {
+      "template": "H-order",
+      "feasibility": "not_audited"
+    },
+    "211": {
+      "template": "H-order",
+      "feasibility": "not_audited"
+    },
+    "212": {
+      "template": "H-order",
+      "feasibility": "not_audited"
+    },
+    "203": {
+      "template": "H-alt",
+      "feasibility": "not_audited"
+    },
+    "208": {
+      "template": "H-alt",
+      "feasibility": "not_audited"
+    },
+    "206": {
+      "template": "H-vague",
+      "feasibility": "not_audited"
+    }
+  }
+}

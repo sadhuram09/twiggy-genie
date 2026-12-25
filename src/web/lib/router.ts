@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 export type Route =
   | { page: 'chat'; id: string | null }
   | { page: 'orders'; id: string | null }
+  | { page: 'browse' }
   | { page: 'settings' }
   | { page: 'developers' };
 
@@ -10,6 +11,7 @@ export function parseHash(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   const [page, id = null] = parts;
   if (page === 'orders') return { page: 'orders', id };
+  if (page === 'browse') return { page: 'browse' };
   if (page === 'settings') return { page: 'settings' };
   if (page === 'developers') return { page: 'developers' };
   return { page: 'chat', id: page === 'chat' ? id : null };
@@ -21,6 +23,7 @@ export function href(r: Route): string {
       return r.id ? `#/chat/${r.id}` : '#/chat';
     case 'orders':
       return r.id ? `#/orders/${r.id}` : '#/orders';
+    case 'browse':
     case 'settings':
     case 'developers':
       return `#/${r.page}`;

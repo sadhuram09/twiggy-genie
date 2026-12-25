@@ -43,6 +43,13 @@
       "when": 1798106436570,
       "tag": "0005_genie_conversations",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798188691536,
+      "tag": "0006_m7_order_history_pref",
+      "breakpoints": true
     }
   ]
 }

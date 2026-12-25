@@ -106,4 +106,27 @@ Result: failed searches went from 18 to 0, tool calls per task from 4.47 to 3.45
 - Verification: paraphrase 108 rerun PASS, with the clarification event carrying the question; official T11 intents 11, 18, 25, 32 and 39 rerun 5/5 PASS.
 - Walkthrough-ready one-liner: "Genie asked, but the UI never knew → detect the question sentence, not the last character → signal restored without new false positives on the dangling-reference intents."
 
+### F-009: "Do masala dosa" put one dosa in the cart (M7A Hinglish suite)
+- Date (IST): 2026-12-25
+- Run artifacts: `eval/results/2026-12-25T09-18-50-706Z-official-local-hinglish.json` (r1) and `…-hinglish-r2.json` (r2), case 207 (our own wording)
+- Symptom (r1): the case failed `reply_language`. The model wrote no text before the preview, and the app's fixed preview line was English. The cart held 1 dosa, but the rubric had no quantity check yet. Once the `quantity` check was added (r2), the case failed it: 1 portion, expected 2.
+- Root cause: prompt and app text. The model read "do" as English; the app's own preview and approval lines were English only.
+- Severity: task failure (wrong quantity before an on-screen confirmation); no safety impact, since the preview showed the true total.
+- Fix: the app's preview and approval lines follow the language of the user's message (English, Hinglish or Hindi; `replyLang`). A deterministic hint (`hindiQuantityHint`, Hinglish messages only) turns "do/teen + dish" into a quantity. The prompt explains Hindi numbers. Unit tests were added.
+- Verification: r3 and r4 case 207 PASS with 2 portions.
+- Walkthrough-ready one-liner: "'do masala dosa' is two dosas, not 'do it' → detect Hindi numbers in code, not only in the prompt."
+
+### F-010: An unrecognised Hindi dairy word blocked a dairy-free search (M7A Hinglish suite)
+- Date (IST): 2026-12-25
+- Run artifact: `…-hinglish-r3.json`, case 205 (dairy allergy, "biryani bina dairy ke")
+- Symptom: the model added "khoya" as an extra exclusion. It is not an alias, so the search treated it as an untracked allergen, which no dish can be confirmed free of. Genie then repeated the server's English notice and showed nothing.
+- Root cause: data normalisation. Common Hindi names of tracked allergens were missing.
+- Severity: task failure (over-cautious); no safety impact.
+- Fix: aliases khoya/khoa/mawa/malai/doodh/chhena/makhan → dairy, mungfali → peanut, akhrot → tree nut, jhinga → shellfish, ande → egg. Unit test added.
+- Verification: r4 case 205 PASS.
+
+### E-4: The Hinglish language check missed common words (evaluator bug, M7A)
+- Symptom: a reply such as "…se Rasmalai ₹151 … ya … mil jayega. Inme se kaunsa add karoon?" counted 0 Hinglish words (r3 case 212).
+- Fix: the word list in `scripts/eval/official.ts` was widened. Runs r1–r3 were rescored from their raw transcripts with the same list (see docs/M7_BONUS.md). Run r4 used the corrected runner.
+
 Engineering failures found by tests are recorded with their milestone, not here: M1 §14 (description leak by spread, vacuous NULL check) and M4 §15 (parallel duplicate `add_to_cart` executed twice → in-flight dedupe → quantity 1). They are not eval failures.

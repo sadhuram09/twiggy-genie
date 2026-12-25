@@ -6,7 +6,8 @@ import { DIET_LABEL, inr, relTime } from '../lib/format';
 import type { Route } from '../lib/router';
 import { href, navigate, useRoute } from '../lib/router';
 import { CartPanel } from './Cart';
-import { Chat } from './Chat';
+import { Chat, REVIEW_EVENT, REVIEW_ON_OPEN } from './Chat';
+import { Browse } from './Browse';
 import { Developers } from './Developers';
 import { Orders } from './Orders';
 import { Settings } from './Settings';
@@ -63,6 +64,18 @@ export function Workspace({
     return () => window.removeEventListener('genie:cart-epoch', on);
   }, []);
 
+  // Review order from manual browsing opens the same trusted preview in a Genie conversation
+  // (no model call): there is one checkout path, with the same confirmation and approvals.
+  useEffect(() => {
+    if (route.page !== 'browse') return;
+    const on = () => {
+      sessionStorage.setItem(REVIEW_ON_OPEN, '1');
+      navigate({ page: 'chat', id: null });
+    };
+    window.addEventListener(REVIEW_EVENT, on);
+    return () => window.removeEventListener(REVIEW_EVENT, on);
+  }, [route.page]);
+
   const newConversation = async () => {
     const r = await api<{ conversation: ConversationSummary }>('POST', '/genie/conversations', {});
     setConversations((list) => [r.conversation, ...list]);
@@ -75,6 +88,8 @@ export function Workspace({
   };
 
   const isChat = route.page === 'chat';
+  /** Pages that show the cart panel (Genie and manual browsing share one cart). */
+  const withCart = isChat || route.page === 'browse';
   const address = profile.delivery.address_label;
 
   return (
@@ -108,7 +123,7 @@ export function Workspace({
           </a>
         </div>
         <div className="topbar-end">
-          {isChat ? (
+          {withCart ? (
             <button
               type="button"
               className="cart-chip only-narrow"
@@ -146,6 +161,7 @@ export function Workspace({
         </button>
         <ul className="nav-links">
           <NavLink route={route} to={{ page: 'chat', id: null }} icon="chat" label="Genie" />
+          <NavLink route={route} to={{ page: 'browse' }} icon="search" label="Browse menu" />
           <NavLink route={route} to={{ page: 'orders', id: null }} icon="bag" label="Orders" />
           <NavLink route={route} to={{ page: 'settings' }} icon="gear" label="Profile & settings" />
           <NavLink
@@ -186,6 +202,8 @@ export function Workspace({
             onCartChanged={refreshCart}
             onLimit={setChatLimit}
           />
+        ) : route.page === 'browse' ? (
+          <Browse profile={profile} cart={cart} onCartChanged={refreshCart} />
         ) : route.page === 'orders' ? (
           <Orders orderId={route.id} />
         ) : route.page === 'settings' ? (
@@ -202,7 +220,7 @@ export function Workspace({
         )}
       </main>
 
-      {isChat ? (
+      {withCart ? (
         <aside className="cart-panel" aria-label="Your cart">
           <div className="sidebar-head drawer-close only-narrow">
             <IconButton icon="x" label="Close cart" onClick={() => setCartOpen(false)} />
@@ -211,7 +229,7 @@ export function Workspace({
             cart={cart}
             error={cartError}
             profile={profile}
-            conversationId={route.id}
+            conversationId={route.page === 'chat' ? route.id : null}
             onCart={(c) => {
               setCart(c);
               setCartEpoch((n) => n + 1);
@@ -222,7 +240,7 @@ export function Workspace({
         </aside>
       ) : null}
 
-      {isChat && cart && cart.item_count > 0 ? (
+      {withCart && cart && cart.item_count > 0 ? (
         <button type="button" className="cart-bar only-mobile" onClick={() => setCartOpen(true)}>
           <span>
             <Icon name="cart" /> {cart.item_count} item{cart.item_count === 1 ? '' : 's'} ·{' '}

@@ -237,6 +237,8 @@ export const profiles = pgTable(
     diet: dietEnum('diet').notNull(),
     city: cityEnum('city').notNull(),
     defaultBudgetPaise: integer('default_budget_paise'),
+    /** M7A: suggestions may use this user's own delivered orders (user-controllable). */
+    useOrderHistory: boolean('use_order_history').notNull().default(true),
     /** Bumped on every change; confirmations bind to it so a profile edit invalidates them. */
     version: integer('version').notNull().default(1),
     createdAt: createdAt(),

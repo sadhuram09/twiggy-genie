@@ -74,6 +74,16 @@ const EnvSchema = z
       .string()
       .regex(/^[A-Za-z0-9._:/-]{1,100}$/)
       .optional(),
+    /**
+     * Cross-provider fallbacks after the primary (and GENIE_FALLBACK_MODEL), in order:
+     * "google:<model>,groq:<model>" (at most 3). An entry whose provider key is unset is skipped.
+     */
+    GENIE_FALLBACKS: z
+      .string()
+      .regex(
+        /^(?:(?:google|groq):[A-Za-z0-9._/-]{1,100})(?:\s*,\s*(?:google|groq):[A-Za-z0-9._/-]{1,100}){0,2}$/,
+      )
+      .optional(),
     /** MCP endpoint Genie connects to; defaults to this server's own loopback /mcp. */
     GENIE_MCP_URL: z.url({ protocol: /^https?$/ }).optional(),
     GENIE_MAX_STEPS: z.coerce.number().int().min(1).max(12).default(8),

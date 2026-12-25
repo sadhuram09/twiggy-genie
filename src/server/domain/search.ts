@@ -130,6 +130,18 @@ const STOPWORDS = new Set([
   'restaurant',
   'restaurants',
   'place',
+  // Hinglish filler (never a dish word): "paneer wala kuch chahiye", "accha biryani dikhao".
+  'kuch',
+  'wala',
+  'wali',
+  'chahiye',
+  'mujhe',
+  'accha',
+  'achha',
+  'acha',
+  'koi',
+  'dikhao',
+  'batao',
 ]);
 
 /** Query synonyms (token → equivalent catalogue tokens). Small, reviewed, deterministic. */

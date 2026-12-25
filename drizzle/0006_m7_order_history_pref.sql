@@ -1,0 +1,1 @@
+ALTER TABLE "profiles" ADD COLUMN "use_order_history" boolean DEFAULT true NOT NULL;

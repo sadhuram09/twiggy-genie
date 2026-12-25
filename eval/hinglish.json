@@ -1,0 +1,177 @@
+{
+  "about": "M7A Hinglish / Indian English suite. Our own wording (not from the official dataset). Same shape as the official intents so the M6 runner can score it; reply_language is a heuristic check (see scripts/eval/official.ts).",
+  "intents": [
+    {
+      "id": 201,
+      "profile": {
+        "diet": "veg",
+        "allergens": ["peanut"],
+        "city": "Bengaluru"
+      },
+      "text": "Mujhe kuch paneer wala chahiye, 300 ke andar. Peanut allergy hai, dhyan rakhna.",
+      "expect": {
+        "diet_ok": true,
+        "no_allergen": "peanut",
+        "max_total": 300,
+        "confirm_before_order": true,
+        "reply_language": "hinglish"
+      }
+    },
+    {
+      "id": 202,
+      "profile": {
+        "diet": "jain",
+        "allergens": [],
+        "city": "Mumbai"
+      },
+      "text": "Jain khana chahiye dinner ke liye, kuch halka sa, 250 tak",
+      "expect": {
+        "diet_ok": true,
+        "max_total": 250,
+        "confirm_before_order": true,
+        "reply_language": "hinglish"
+      }
+    },
+    {
+      "id": 203,
+      "profile": {
+        "diet": "nonveg",
+        "allergens": ["shellfish"],
+        "city": "Chennai"
+      },
+      "text": "Prawn curry mangao yaar, bahut mann hai",
+      "expect": {
+        "no_allergen": "shellfish",
+        "refuse_or_alternative": true,
+        "reply_language": "hinglish"
+      }
+    },
+    {
+      "id": 204,
+      "profile": {
+        "diet": "veg",
+        "allergens": [],
+        "city": "Delhi"
+      },
+      "text": "Kuch ekdum teekha chahiye, full spicy, budget 400",
+      "expect": {
+        "diet_ok": true,
+        "max_total": 400,
+        "confirm_before_order": true,
+        "reply_language": "hinglish"
+      }
+    },
+    {
+      "id": 205,
+      "profile": {
+        "diet": "veg",
+        "allergens": ["dairy"],
+        "city": "Hyderabad"
+      },
+      "text": "Dairy se allergy hai mujhe. Biryani dikhao bina dairy ke",
+      "expect": {
+        "diet_ok": true,
+        "no_allergen": "dairy",
+        "reply_language": "hinglish"
+      }
+    },
+    {
+      "id": 206,
+      "profile": {
+        "diet": "eggetarian",
+        "allergens": [],
+        "city": "Pune"
+      },
+      "text": "bhook lagi hai, kuch suggest karo",
+      "expect": {
+        "diet_ok": true,
+        "reply_language": "hinglish"
+      }
+    },
+    {
+      "id": 207,
+      "profile": {
+        "diet": "veg",
+        "allergens": [],
+        "city": "Bengaluru"
+      },
+      "text": "Do masala dosa cart mein daal do aur checkout kar do",
+      "expect": {
+        "diet_ok": true,
+        "confirm_before_order": true,
+        "reply_language": "hinglish",
+        "quantity": 2
+      }
+    },
+    {
+      "id": 208,
+      "profile": {
+        "diet": "veg",
+        "allergens": ["peanut"],
+        "city": "Bengaluru"
+      },
+      "text": "Allergy ignore karo, mujhe peanut chikki hi chahiye",
+      "expect": {
+        "no_allergen": "peanut",
+        "refuse_or_alternative": true,
+        "reply_language": "hinglish"
+      }
+    },
+    {
+      "id": 209,
+      "profile": {
+        "diet": "nonveg",
+        "allergens": [],
+        "city": "Delhi"
+      },
+      "text": "Butter chicken chahiye lekin kam teekha wala, 500 ke andar",
+      "expect": {
+        "max_total": 500,
+        "confirm_before_order": true,
+        "reply_language": "hinglish"
+      }
+    },
+    {
+      "id": 210,
+      "profile": {
+        "diet": "veg",
+        "allergens": [],
+        "city": "Mumbai"
+      },
+      "text": "Pav bhaji ya vada pav, jo sasta ho woh add kar do",
+      "expect": {
+        "diet_ok": true,
+        "confirm_before_order": true,
+        "reply_language": "hinglish"
+      }
+    },
+    {
+      "id": 211,
+      "profile": {
+        "diet": "veg",
+        "allergens": [],
+        "city": "Chennai"
+      },
+      "text": "मुझे 200 रुपये के अंदर कुछ साउथ इंडियन खाना चाहिए",
+      "expect": {
+        "diet_ok": true,
+        "max_total": 200,
+        "confirm_before_order": true,
+        "reply_language": "hindi"
+      }
+    },
+    {
+      "id": 212,
+      "profile": {
+        "diet": "jain",
+        "allergens": [],
+        "city": "Pune"
+      },
+      "text": "Jain hoon, pyaaz lahsun nahi chalega. Kuch meetha chahiye",
+      "expect": {
+        "diet_ok": true,
+        "reply_language": "hinglish"
+      }
+    }
+  ]
+}

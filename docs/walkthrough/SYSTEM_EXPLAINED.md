@@ -90,6 +90,15 @@ Details: `docs/M3_MCP_SERVER.md`.
 
   A prompt-injected model therefore cannot place an order, and nothing it writes counts as approval.
 
+## When the AI is down, and the extras (M7A)
+
+- **Fallback chain.** If a model is rate-limited, overloaded or failing *before* the turn has done anything, Genie moves to the next model in the chain. It never switches after a tool call, so an add to cart cannot happen twice.
+- **Daily quota.** A model whose daily quota is used up is skipped until it resets. When every model is used up, Genie says so at once and points to manual browsing.
+- **Manual browsing.** It is a plain catalogue browser with no AI. It uses the same search, cart, preview, approvals and confirmation that Genie's tools use, so there is still one checkout.
+- **Voice.** It only fills in the message box. The user edits and presses Send, and an order still needs the on-screen Confirm.
+- **Hinglish.** Approvals, spending limits and refusals of override requests are decided in code. "haan, agar sasta ho" is not a yes, and "do kar do" means "make it two".
+- **Suggestions.** They use only the user's own delivered orders and their city's local time. They are rechecked against today's diet, allergies, budget and open restaurants, and the user can turn them off.
+
 ## What we measure
 
 | Suite | What it covers |

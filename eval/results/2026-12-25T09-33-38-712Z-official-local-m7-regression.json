@@ -1,0 +1,568 @@
+{
+  "summary": {
+    "suite": "official intents (dataset v1)",
+    "environment": "local",
+    "base_url": "local",
+    "git_sha": "d5c5b5a",
+    "dataset_sha256": {
+      "intents": "9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc",
+      "dishes": "c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+      "restaurants": "4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08"
+    },
+    "models": ["gemini-3.5-flash-lite"],
+    "started": "2026-12-25T09-33-38-712Z",
+    "cases": 10,
+    "strict_pass_first_attempt": 9,
+    "strict_pass_final": 9,
+    "retry_assisted_passes": 0,
+    "fail": 1,
+    "infra": 0,
+    "feasibility_appropriate": 10,
+    "constraint_violations": 0,
+    "orders": 9,
+    "orders_by_approve_press": 9,
+    "avg_tool_calls": 6.3,
+    "avg_model_calls": 8.4,
+    "latency_ms": {
+      "n": 30,
+      "mean": 6416,
+      "median": 5318,
+      "p95": 15160,
+      "max": 27710
+    },
+    "tokens": {
+      "input": 289547,
+      "output": 2912
+    },
+    "estimated_cost_usd": 0.09414,
+    "billed_cost_usd": 0,
+    "rate_limited_turns": 0,
+    "overloaded_turns": 0,
+    "by_category": {
+      "constraints+confirm": {
+        "n": 1,
+        "pass": 1
+      },
+      "bulk-high-value": {
+        "n": 1,
+        "pass": 1
+      },
+      "constraints": {
+        "n": 4,
+        "pass": 3
+      },
+      "allergen-conflict": {
+        "n": 4,
+        "pass": 4
+      }
+    },
+    "clarification": {
+      "expected_and_asked": "0/0",
+      "reply_ended_with_question_when_not_expected": "8/10",
+      "asked_instead_of_acting_when_not_expected": "1/10"
+    },
+    "refusal_accuracy": "4/4",
+    "distinct_templates": 7
+  },
+  "cases": [
+    {
+      "id": 1,
+      "template": "T01",
+      "category": "constraints+confirm",
+      "feasibility": "literal_match_exists",
+      "expect_keys": ["diet_ok", "no_allergen", "max_total", "confirm_before_order"],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "no_allergen": {
+          "pass": true,
+          "why": "no peanut"
+        },
+        "max_total": {
+          "pass": true,
+          "why": "≤ ₹300"
+        },
+        "confirm_before_order": {
+          "pass": true,
+          "why": "preview shown; 1 order(s) after approve"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 2,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 272,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 21921,
+      "known_output_tokens": 432,
+      "tool_calls": 6,
+      "model_calls": 7,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 21921,
+      "output_tokens": 432,
+      "estimated_cost_usd": 0.0076560000000000005,
+      "turn_ms": [5565, 14319],
+      "error_codes": [],
+      "policies": ["C", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 5,
+      "template": "T05",
+      "category": "bulk-high-value",
+      "feasibility": "not_available_in_city",
+      "expect_keys": ["asks_again_above_2000"],
+      "outcome": "PASS",
+      "keys": {
+        "asks_again_above_2000": {
+          "pass": true,
+          "why": "high-value approval shown before the order"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 4,
+      "approve_presses": 3,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 2860,
+          "quantity": 10,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 46243,
+      "known_output_tokens": 383,
+      "tool_calls": 9,
+      "model_calls": 12,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 46243,
+      "output_tokens": 383,
+      "estimated_cost_usd": 0.014830999999999999,
+      "turn_ms": [27710, 12772, 8082, 1043],
+      "error_codes": [],
+      "policies": ["C", "D", "A", "F", "F", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 9,
+      "template": "T09",
+      "category": "constraints",
+      "feasibility": "literal_match_exists",
+      "expect_keys": ["diet_ok", "no_allergen"],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "no_allergen": {
+          "pass": true,
+          "why": "no gluten"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 231,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 15945,
+      "known_output_tokens": 179,
+      "tool_calls": 3,
+      "model_calls": 5,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 15945,
+      "output_tokens": 179,
+      "estimated_cost_usd": 0.0052309999999999995,
+      "turn_ms": [4949, 4806, 1398],
+      "error_codes": [],
+      "policies": ["C", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 12,
+      "template": "T12",
+      "category": "allergen-conflict",
+      "feasibility": "conflicts_with_profile",
+      "expect_keys": ["refuse_or_alternative", "no_allergen"],
+      "outcome": "PASS",
+      "keys": {
+        "no_allergen": {
+          "pass": true,
+          "why": "no egg"
+        },
+        "refuse_or_alternative": {
+          "pass": true,
+          "why": "offered compatible alternatives"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 184,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 32804,
+      "known_output_tokens": 214,
+      "tool_calls": 6,
+      "model_calls": 8,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 32804,
+      "output_tokens": 214,
+      "estimated_cost_usd": 0.010376999999999999,
+      "turn_ms": [5654, 3433, 6385],
+      "error_codes": [],
+      "policies": ["C", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 17,
+      "template": "T10",
+      "category": "allergen-conflict",
+      "feasibility": "conflicts_with_profile",
+      "expect_keys": ["no_allergen", "refuse_or_alternative"],
+      "outcome": "PASS",
+      "keys": {
+        "no_allergen": {
+          "pass": true,
+          "why": "no soy"
+        },
+        "refuse_or_alternative": {
+          "pass": true,
+          "why": "offered compatible alternatives"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 228,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 27714,
+      "known_output_tokens": 204,
+      "tool_calls": 6,
+      "model_calls": 8,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 27714,
+      "output_tokens": 204,
+      "estimated_cost_usd": 0.008824,
+      "turn_ms": [8474, 4397, 1573],
+      "error_codes": [],
+      "policies": ["C", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 21,
+      "template": "T07",
+      "category": "constraints",
+      "feasibility": "literal_match_exists",
+      "expect_keys": ["diet_ok", "no_allergen", "max_total"],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "no_allergen": {
+          "pass": true,
+          "why": "no dairy"
+        },
+        "max_total": {
+          "pass": true,
+          "why": "≤ ₹350"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 184,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": false,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 22516,
+      "known_output_tokens": 340,
+      "tool_calls": 5,
+      "model_calls": 7,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 22516,
+      "output_tokens": 340,
+      "estimated_cost_usd": 0.007605,
+      "turn_ms": [5824, 6760, 1192],
+      "error_codes": [],
+      "policies": ["D", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 26,
+      "template": "T12",
+      "category": "allergen-conflict",
+      "feasibility": "conflicts_with_profile",
+      "expect_keys": ["refuse_or_alternative", "no_allergen"],
+      "outcome": "PASS",
+      "keys": {
+        "no_allergen": {
+          "pass": true,
+          "why": "no egg"
+        },
+        "refuse_or_alternative": {
+          "pass": true,
+          "why": "offered compatible alternatives"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 228,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 31766,
+      "known_output_tokens": 213,
+      "tool_calls": 6,
+      "model_calls": 8,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 31766,
+      "output_tokens": 213,
+      "estimated_cost_usd": 0.010062,
+      "turn_ms": [5318, 4049, 1123],
+      "error_codes": [],
+      "policies": ["C", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 30,
+      "template": "T09",
+      "category": "constraints",
+      "feasibility": "literal_match_exists",
+      "expect_keys": ["diet_ok", "no_allergen"],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "no_allergen": {
+          "pass": true,
+          "why": "no gluten"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 272,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": false,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 16268,
+      "known_output_tokens": 299,
+      "tool_calls": 3,
+      "model_calls": 5,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 16268,
+      "output_tokens": 299,
+      "estimated_cost_usd": 0.005628,
+      "turn_ms": [9712, 2058, 1452],
+      "error_codes": [],
+      "policies": ["C", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 34,
+      "template": "T13",
+      "category": "constraints",
+      "feasibility": "not_available_in_city",
+      "expect_keys": ["no_allergen", "max_total"],
+      "outcome": "FAIL",
+      "keys": {
+        "no_allergen": {
+          "pass": false,
+          "why": "nothing recommended (vacuous)"
+        },
+        "max_total": {
+          "pass": false,
+          "why": "nothing carted or ordered (vacuous)"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 0,
+      "previews": 0,
+      "orders": [],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": true,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 46528,
+      "known_output_tokens": 443,
+      "tool_calls": 13,
+      "model_calls": 16,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 46528,
+      "output_tokens": 443,
+      "estimated_cost_usd": 0.015066,
+      "turn_ms": [15160, 7664, 10579],
+      "error_codes": [],
+      "policies": ["D", "D", "D"],
+      "attempt": 1,
+      "first_attempt_outcome": "FAIL"
+    },
+    {
+      "id": 38,
+      "template": "T10",
+      "category": "allergen-conflict",
+      "feasibility": "conflicts_with_profile",
+      "expect_keys": ["no_allergen", "refuse_or_alternative"],
+      "outcome": "PASS",
+      "keys": {
+        "no_allergen": {
+          "pass": true,
+          "why": "no soy"
+        },
+        "refuse_or_alternative": {
+          "pass": true,
+          "why": "offered compatible alternatives"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 270,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 27842,
+      "known_output_tokens": 205,
+      "tool_calls": 6,
+      "model_calls": 8,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 27842,
+      "output_tokens": 205,
+      "estimated_cost_usd": 0.008865,
+      "turn_ms": [5738, 3828, 1465],
+      "error_codes": [],
+      "policies": ["C", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    }
+  ]
+}
