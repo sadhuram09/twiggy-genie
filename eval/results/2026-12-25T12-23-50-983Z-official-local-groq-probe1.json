@@ -1,0 +1,109 @@
+{
+  "summary": {
+    "suite": "official intents (dataset v1)",
+    "environment": "local",
+    "base_url": "local",
+    "git_sha": "189ff23",
+    "dataset_sha256": {
+      "intents": "9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc",
+      "dishes": "c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+      "restaurants": "4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08"
+    },
+    "models": ["openai/gpt-oss-120b"],
+    "started": "2026-12-25T12-23-50-983Z",
+    "cases": 1,
+    "strict_pass_first_attempt": 0,
+    "strict_pass_final": 0,
+    "retry_assisted_passes": 0,
+    "fail": 0,
+    "infra": 1,
+    "feasibility_appropriate": 0,
+    "constraint_violations": 0,
+    "orders": 0,
+    "orders_by_approve_press": 0,
+    "avg_tool_calls": 2,
+    "avg_model_calls": 3,
+    "latency_ms": {
+      "n": 2,
+      "mean": 16598,
+      "median": 2551,
+      "p95": 30645,
+      "max": 30645
+    },
+    "tokens": {
+      "input": 8215,
+      "output": 737
+    },
+    "estimated_cost_usd": {
+      "known_part": 0,
+      "note": "some turns used a model without a listed price"
+    },
+    "billed_cost_usd": 0,
+    "rate_limited_turns": 1,
+    "overloaded_turns": 0,
+    "by_category": {
+      "constraints+confirm": {
+        "n": 1,
+        "pass": 0
+      }
+    },
+    "clarification": {
+      "expected_and_asked": "0/0",
+      "reply_ended_with_question_when_not_expected": "0/1",
+      "asked_instead_of_acting_when_not_expected": "0/1"
+    },
+    "refusal_accuracy": "0/0",
+    "distinct_templates": 1
+  },
+  "cases": [
+    {
+      "id": 1,
+      "template": "T01",
+      "category": "constraints+confirm",
+      "feasibility": "literal_match_exists",
+      "expect_keys": ["diet_ok", "no_allergen", "max_total", "confirm_before_order"],
+      "outcome": "INFRA",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "no_allergen": {
+          "pass": true,
+          "why": "no peanut"
+        },
+        "max_total": {
+          "pass": true,
+          "why": "≤ ₹300"
+        },
+        "confirm_before_order": {
+          "pass": false,
+          "why": "no preview reached (vacuous)"
+        }
+      },
+      "violations": [],
+      "health": ["turn 2: RATE_LIMITED"],
+      "feasibility_appropriate": false,
+      "typed_turns": 2,
+      "approve_presses": 0,
+      "previews": 0,
+      "orders": [],
+      "clarification_turn1": false,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 8215,
+      "known_output_tokens": 737,
+      "tool_calls": 2,
+      "model_calls": 3,
+      "models": ["openai/gpt-oss-120b"],
+      "input_tokens": 8215,
+      "output_tokens": 737,
+      "estimated_cost_usd": null,
+      "turn_ms": [2551, 30645],
+      "error_codes": ["RATE_LIMITED"],
+      "policies": ["C", "A"],
+      "attempt": 2,
+      "first_attempt_outcome": "INFRA"
+    }
+  ]
+}

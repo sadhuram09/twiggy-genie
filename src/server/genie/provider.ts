@@ -194,6 +194,7 @@ const PRICES: Record<string, Price[]> = {
 export function classifyProviderError(
   error: unknown,
   now: Date = new Date(),
+  provider: ProviderName = 'google',
 ): {
   code: 'RATE_LIMITED' | 'PROVIDER_BUSY' | 'PROVIDER_ERROR';
   message: string;
@@ -213,11 +214,17 @@ export function classifyProviderError(
   if (value) detail['quota_value'] = Number(value);
   if (retry) detail['retry_after_s'] = Number(retry);
   if (status === 429 || /exceeded your current quota|rate limit/i.test(text)) {
-    const daily = /per ?day/i.test(quota ?? '') || /requests per day/i.test(`${body} ${text}`);
+    // Gemini: quotaId "...PerDay..." or "requests per day". Groq: "on tokens per day (TPD)" /
+    // "on requests per day (RPD)" (rolling windows, so no fixed reset time is claimed).
+    const daily =
+      /per ?day/i.test(quota ?? '') ||
+      /(requests|tokens) per day|\((?:RPD|TPD)\)/i.test(`${body} ${text}`);
     return {
       code: 'RATE_LIMITED',
       message: daily
-        ? dailyQuotaMessage(now)
+        ? provider === 'google' || provider === 'mock'
+          ? dailyQuotaMessage(now)
+          : ROLLING_QUOTA_MESSAGE
         : 'The AI provider is rate-limiting requests right now. Please try again in a minute.',
       detail,
       daily,
@@ -238,6 +245,10 @@ export function classifyProviderError(
     daily: false,
   };
 }
+
+/** Daily limit of a provider whose window is rolling (Groq): no exact reset time is known. */
+export const ROLLING_QUOTA_MESSAGE =
+  "Genie's free AI quota is used up for now; please try again in about an hour. Meanwhile, Browse the menu manually, and your cart, checkout and order tracking all still work without Genie.";
 
 /** User-facing text when the free daily model quota is used up (it resets at Pacific midnight). */
 export function dailyQuotaMessage(now: Date): string {

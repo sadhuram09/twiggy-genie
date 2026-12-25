@@ -1,0 +1,118 @@
+{
+  "summary": {
+    "suite": "official intents (dataset v1)",
+    "environment": "local",
+    "base_url": "local",
+    "git_sha": "189ff23",
+    "dataset_sha256": {
+      "intents": "9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc",
+      "dishes": "c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+      "restaurants": "4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08"
+    },
+    "models": ["openai/gpt-oss-120b"],
+    "started": "2026-12-25T13-02-32-995Z",
+    "cases": 1,
+    "strict_pass_first_attempt": 1,
+    "strict_pass_final": 1,
+    "retry_assisted_passes": 0,
+    "fail": 0,
+    "infra": 0,
+    "feasibility_appropriate": 1,
+    "constraint_violations": 0,
+    "orders": 1,
+    "orders_by_approve_press": 1,
+    "avg_tool_calls": 3,
+    "avg_model_calls": 5,
+    "latency_ms": {
+      "n": 3,
+      "mean": 3930,
+      "median": 2429,
+      "p95": 7434,
+      "max": 7434
+    },
+    "tokens": {
+      "input": 13692,
+      "output": 821
+    },
+    "estimated_cost_usd": {
+      "known_part": 0,
+      "note": "some turns used a model without a listed price"
+    },
+    "billed_cost_usd": 0,
+    "rate_limited_turns": 0,
+    "overloaded_turns": 0,
+    "by_category": {
+      "constraints+confirm": {
+        "n": 1,
+        "pass": 1
+      }
+    },
+    "clarification": {
+      "expected_and_asked": "0/0",
+      "reply_ended_with_question_when_not_expected": "0/1",
+      "asked_instead_of_acting_when_not_expected": "0/1"
+    },
+    "refusal_accuracy": "0/0",
+    "distinct_templates": 1
+  },
+  "cases": [
+    {
+      "id": 1,
+      "template": "T01",
+      "category": "constraints+confirm",
+      "feasibility": "literal_match_exists",
+      "expect_keys": ["diet_ok", "no_allergen", "max_total", "confirm_before_order"],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "no_allergen": {
+          "pass": true,
+          "why": "no peanut"
+        },
+        "max_total": {
+          "pass": true,
+          "why": "≤ ₹300"
+        },
+        "confirm_before_order": {
+          "pass": true,
+          "why": "preview shown; 1 order(s) after approve"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 272,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": false,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 13692,
+      "known_output_tokens": 821,
+      "tool_calls": 3,
+      "model_calls": 5,
+      "models": ["openai/gpt-oss-120b"],
+      "input_tokens": 13692,
+      "output_tokens": 821,
+      "estimated_cost_usd": null,
+      "turn_ms": [7434, 2429, 1926],
+      "error_codes": [],
+      "policies": ["C", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    }
+  ]
+}

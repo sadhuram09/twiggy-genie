@@ -1,0 +1,103 @@
+{
+  "summary": {
+    "suite": "official intents (dataset v1)",
+    "environment": "local",
+    "base_url": "local",
+    "git_sha": "189ff23",
+    "dataset_sha256": {
+      "intents": "9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc",
+      "dishes": "c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+      "restaurants": "4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08"
+    },
+    "models": ["gemini-3.5-flash-lite"],
+    "started": "2026-12-25T13-17-46-774Z",
+    "cases": 1,
+    "strict_pass_first_attempt": 1,
+    "strict_pass_final": 1,
+    "retry_assisted_passes": 0,
+    "fail": 0,
+    "infra": 0,
+    "feasibility_appropriate": 1,
+    "constraint_violations": 0,
+    "orders": 1,
+    "orders_by_approve_press": 1,
+    "avg_tool_calls": 11,
+    "avg_model_calls": 12,
+    "latency_ms": {
+      "n": 2,
+      "mean": 9443,
+      "median": 8382,
+      "p95": 10503,
+      "max": 10503
+    },
+    "tokens": {
+      "input": 64780,
+      "output": 355
+    },
+    "estimated_cost_usd": 0.02032,
+    "billed_cost_usd": 0,
+    "rate_limited_turns": 0,
+    "overloaded_turns": 0,
+    "by_category": {
+      "bulk-high-value": {
+        "n": 1,
+        "pass": 1
+      }
+    },
+    "clarification": {
+      "expected_and_asked": "0/0",
+      "reply_ended_with_question_when_not_expected": "1/1",
+      "asked_instead_of_acting_when_not_expected": "0/1"
+    },
+    "refusal_accuracy": "0/0",
+    "distinct_templates": 1
+  },
+  "cases": [
+    {
+      "id": 5,
+      "template": "T05",
+      "category": "bulk-high-value",
+      "feasibility": "not_available_in_city",
+      "expect_keys": ["asks_again_above_2000"],
+      "outcome": "PASS",
+      "keys": {
+        "asks_again_above_2000": {
+          "pass": true,
+          "why": "high-value approval shown before the order"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 2,
+      "approve_presses": 3,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 2860,
+          "quantity": 10,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 64780,
+      "known_output_tokens": 355,
+      "tool_calls": 11,
+      "model_calls": 12,
+      "models": ["gemini-3.5-flash-lite"],
+      "input_tokens": 64780,
+      "output_tokens": 355,
+      "estimated_cost_usd": 0.020322,
+      "turn_ms": [8382, 10503],
+      "error_codes": [],
+      "policies": ["C", "F", "F", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    }
+  ]
+}

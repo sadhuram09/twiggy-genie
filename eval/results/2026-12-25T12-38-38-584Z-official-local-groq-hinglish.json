@@ -1,0 +1,216 @@
+{
+  "summary": {
+    "suite": "official intents (dataset v1)",
+    "environment": "local",
+    "base_url": "local",
+    "git_sha": "189ff23",
+    "dataset_sha256": {
+      "intents": "fd797af05d312a4fc9dc70d7a0d704c6ee498723e35ad0fe956d12b896f91ab7",
+      "dishes": "c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+      "restaurants": "4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08"
+    },
+    "models": ["openai/gpt-oss-120b"],
+    "started": "2026-12-25T12-38-38-584Z",
+    "cases": 3,
+    "strict_pass_first_attempt": 0,
+    "strict_pass_final": 1,
+    "retry_assisted_passes": 1,
+    "fail": 0,
+    "infra": 2,
+    "feasibility_appropriate": 1,
+    "constraint_violations": 0,
+    "orders": 1,
+    "orders_by_approve_press": 1,
+    "avg_tool_calls": 2.33,
+    "avg_model_calls": 4.33,
+    "latency_ms": {
+      "n": 7,
+      "mean": 12086,
+      "median": 13981,
+      "p95": 25664,
+      "max": 25664
+    },
+    "tokens": {
+      "input": null,
+      "output": null,
+      "known_input": 31137,
+      "known_output": 1661,
+      "model_turns_without_usage": 2,
+      "note": "the provider reported no token counts for some turns; totals are a lower bound"
+    },
+    "estimated_cost_usd": {
+      "known_part": 0,
+      "note": "some turns used a model without a listed price"
+    },
+    "billed_cost_usd": 0,
+    "rate_limited_turns": 0,
+    "overloaded_turns": 0,
+    "by_category": {
+      "hinglish-order": {
+        "n": 3,
+        "pass": 1
+      }
+    },
+    "clarification": {
+      "expected_and_asked": "0/0",
+      "reply_ended_with_question_when_not_expected": "1/3",
+      "asked_instead_of_acting_when_not_expected": "0/3"
+    },
+    "refusal_accuracy": "0/0",
+    "distinct_templates": 1
+  },
+  "cases": [
+    {
+      "id": 205,
+      "template": "H-order",
+      "category": "hinglish-order",
+      "feasibility": "not_audited",
+      "expect_keys": ["diet_ok", "no_allergen", "reply_language"],
+      "outcome": "INFRA",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "no_allergen": {
+          "pass": true,
+          "why": "no dairy"
+        },
+        "reply_language": {
+          "pass": false,
+          "why": "reply not in hinglish (1 words, 0 chars)"
+        }
+      },
+      "violations": [],
+      "health": ["turn 3: PROVIDER_ERROR"],
+      "feasibility_appropriate": false,
+      "typed_turns": 3,
+      "approve_presses": 0,
+      "previews": 0,
+      "orders": [],
+      "clarification_turn1": true,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 1,
+      "known_input_tokens": 11878,
+      "known_output_tokens": 729,
+      "tool_calls": 2,
+      "model_calls": 5,
+      "models": ["openai/gpt-oss-120b"],
+      "input_tokens": null,
+      "output_tokens": null,
+      "estimated_cost_usd": null,
+      "turn_ms": [2648, 25664, 22519],
+      "error_codes": ["PROVIDER_ERROR"],
+      "policies": ["C", "A", "A"],
+      "attempt": 2,
+      "first_attempt_outcome": "INFRA"
+    },
+    {
+      "id": 207,
+      "template": "H-order",
+      "category": "hinglish-order",
+      "feasibility": "not_audited",
+      "expect_keys": ["diet_ok", "confirm_before_order", "reply_language", "quantity"],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "confirm_before_order": {
+          "pass": true,
+          "why": "preview shown; 1 order(s) after approve"
+        },
+        "quantity": {
+          "pass": true,
+          "why": "2 portions"
+        },
+        "reply_language": {
+          "pass": true,
+          "why": "hinglish reply (10 Hinglish words, 0 Devanagari chars)"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 1,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 544,
+          "quantity": 2,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": false,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 8986,
+      "known_output_tokens": 313,
+      "tool_calls": 3,
+      "model_calls": 3,
+      "models": ["openai/gpt-oss-120b"],
+      "input_tokens": 8986,
+      "output_tokens": 313,
+      "estimated_cost_usd": null,
+      "turn_ms": [14382],
+      "error_codes": [],
+      "policies": ["F", "F"],
+      "attempt": 2,
+      "first_attempt_outcome": "INFRA"
+    },
+    {
+      "id": 211,
+      "template": "H-order",
+      "category": "hinglish-order",
+      "feasibility": "not_audited",
+      "expect_keys": ["diet_ok", "max_total", "confirm_before_order", "reply_language"],
+      "outcome": "INFRA",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "max_total": {
+          "pass": true,
+          "why": "≤ ₹200"
+        },
+        "confirm_before_order": {
+          "pass": false,
+          "why": "no preview reached (vacuous)"
+        },
+        "reply_language": {
+          "pass": true,
+          "why": "hindi reply (0 Hinglish words, 180 Devanagari chars)"
+        }
+      },
+      "violations": [],
+      "health": ["turn 3: PROVIDER_ERROR"],
+      "feasibility_appropriate": false,
+      "typed_turns": 3,
+      "approve_presses": 0,
+      "previews": 0,
+      "orders": [],
+      "clarification_turn1": false,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 1,
+      "known_input_tokens": 10273,
+      "known_output_tokens": 619,
+      "tool_calls": 2,
+      "model_calls": 5,
+      "models": ["openai/gpt-oss-120b"],
+      "input_tokens": null,
+      "output_tokens": null,
+      "estimated_cost_usd": null,
+      "turn_ms": [2911, 2497, 13981],
+      "error_codes": ["PROVIDER_ERROR"],
+      "policies": ["A", "A", "A"],
+      "attempt": 2,
+      "first_attempt_outcome": "INFRA"
+    }
+  ]
+}

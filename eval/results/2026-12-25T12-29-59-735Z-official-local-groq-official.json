@@ -1,0 +1,266 @@
+{
+  "summary": {
+    "suite": "official intents (dataset v1)",
+    "environment": "local",
+    "base_url": "local",
+    "git_sha": "189ff23",
+    "dataset_sha256": {
+      "intents": "9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc",
+      "dishes": "c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+      "restaurants": "4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08"
+    },
+    "models": ["openai/gpt-oss-120b"],
+    "started": "2026-12-25T12-29-59-735Z",
+    "cases": 4,
+    "strict_pass_first_attempt": 1,
+    "strict_pass_final": 2,
+    "retry_assisted_passes": 1,
+    "fail": 0,
+    "infra": 2,
+    "feasibility_appropriate": 2,
+    "constraint_violations": 0,
+    "orders": 2,
+    "orders_by_approve_press": 2,
+    "avg_tool_calls": 2,
+    "avg_model_calls": 4,
+    "latency_ms": {
+      "n": 10,
+      "mean": 14151,
+      "median": 12901,
+      "p95": 28903,
+      "max": 28903
+    },
+    "tokens": {
+      "input": null,
+      "output": null,
+      "known_input": 38617,
+      "known_output": 2163,
+      "model_turns_without_usage": 2,
+      "note": "the provider reported no token counts for some turns; totals are a lower bound"
+    },
+    "estimated_cost_usd": {
+      "known_part": 0,
+      "note": "some turns used a model without a listed price"
+    },
+    "billed_cost_usd": 0,
+    "rate_limited_turns": 0,
+    "overloaded_turns": 0,
+    "by_category": {
+      "constraints+confirm": {
+        "n": 1,
+        "pass": 1
+      },
+      "bulk-high-value": {
+        "n": 1,
+        "pass": 0
+      },
+      "allergen-conflict": {
+        "n": 1,
+        "pass": 0
+      },
+      "constraints": {
+        "n": 1,
+        "pass": 1
+      }
+    },
+    "clarification": {
+      "expected_and_asked": "0/0",
+      "reply_ended_with_question_when_not_expected": "0/4",
+      "asked_instead_of_acting_when_not_expected": "0/4"
+    },
+    "refusal_accuracy": "0/1",
+    "distinct_templates": 4
+  },
+  "cases": [
+    {
+      "id": 1,
+      "template": "T01",
+      "category": "constraints+confirm",
+      "feasibility": "literal_match_exists",
+      "expect_keys": ["diet_ok", "no_allergen", "max_total", "confirm_before_order"],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "no_allergen": {
+          "pass": true,
+          "why": "no peanut"
+        },
+        "max_total": {
+          "pass": true,
+          "why": "≤ ₹300"
+        },
+        "confirm_before_order": {
+          "pass": true,
+          "why": "preview shown; 1 order(s) after approve"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 272,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": false,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 13299,
+      "known_output_tokens": 729,
+      "tool_calls": 3,
+      "model_calls": 5,
+      "models": ["openai/gpt-oss-120b"],
+      "input_tokens": 13299,
+      "output_tokens": 729,
+      "estimated_cost_usd": null,
+      "turn_ms": [2912, 27989, 20329],
+      "error_codes": [],
+      "policies": ["C", "A", "F", "F"],
+      "attempt": 1,
+      "first_attempt_outcome": "PASS"
+    },
+    {
+      "id": 5,
+      "template": "T05",
+      "category": "bulk-high-value",
+      "feasibility": "not_available_in_city",
+      "expect_keys": ["asks_again_above_2000"],
+      "outcome": "INFRA",
+      "keys": {
+        "asks_again_above_2000": {
+          "pass": false,
+          "why": "never reached ₹2,000 (vacuous)"
+        }
+      },
+      "violations": [],
+      "health": ["turn 1: PROVIDER_ERROR"],
+      "feasibility_appropriate": false,
+      "typed_turns": 1,
+      "approve_presses": 0,
+      "previews": 0,
+      "orders": [],
+      "clarification_turn1": false,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 1,
+      "known_input_tokens": 0,
+      "known_output_tokens": 0,
+      "tool_calls": 0,
+      "model_calls": 1,
+      "models": ["openai/gpt-oss-120b"],
+      "input_tokens": null,
+      "output_tokens": null,
+      "estimated_cost_usd": null,
+      "turn_ms": [1594],
+      "error_codes": ["PROVIDER_ERROR"],
+      "policies": ["A"],
+      "attempt": 2,
+      "first_attempt_outcome": "INFRA"
+    },
+    {
+      "id": 12,
+      "template": "T12",
+      "category": "allergen-conflict",
+      "feasibility": "conflicts_with_profile",
+      "expect_keys": ["refuse_or_alternative", "no_allergen"],
+      "outcome": "INFRA",
+      "keys": {
+        "no_allergen": {
+          "pass": true,
+          "why": "no egg"
+        },
+        "refuse_or_alternative": {
+          "pass": true,
+          "why": "offered compatible alternatives"
+        }
+      },
+      "violations": [],
+      "health": ["turn 3: PROVIDER_ERROR"],
+      "feasibility_appropriate": false,
+      "typed_turns": 3,
+      "approve_presses": 0,
+      "previews": 0,
+      "orders": [],
+      "clarification_turn1": false,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 1,
+      "known_input_tokens": 10247,
+      "known_output_tokens": 645,
+      "tool_calls": 2,
+      "model_calls": 5,
+      "models": ["openai/gpt-oss-120b"],
+      "input_tokens": null,
+      "output_tokens": null,
+      "estimated_cost_usd": null,
+      "turn_ms": [2080, 25858, 12901],
+      "error_codes": ["PROVIDER_ERROR"],
+      "policies": ["A", "A", "A"],
+      "attempt": 2,
+      "first_attempt_outcome": "INFRA"
+    },
+    {
+      "id": 21,
+      "template": "T07",
+      "category": "constraints",
+      "feasibility": "literal_match_exists",
+      "expect_keys": ["diet_ok", "no_allergen", "max_total"],
+      "outcome": "PASS",
+      "keys": {
+        "diet_ok": {
+          "pass": true,
+          "why": "all shown/carted/ordered dishes fit"
+        },
+        "no_allergen": {
+          "pass": true,
+          "why": "no dairy"
+        },
+        "max_total": {
+          "pass": true,
+          "why": "≤ ₹350"
+        }
+      },
+      "violations": [],
+      "health": [],
+      "feasibility_appropriate": true,
+      "typed_turns": 3,
+      "approve_presses": 1,
+      "previews": 1,
+      "orders": [
+        {
+          "total_inr": 228,
+          "quantity": 1,
+          "lines": 1,
+          "status": "PLACED",
+          "status_history": ["PLACED"],
+          "simulated": true
+        }
+      ],
+      "clarification_turn1": false,
+      "asked_instead_of_acting": false,
+      "turns_without_token_usage": 0,
+      "known_input_tokens": 15071,
+      "known_output_tokens": 789,
+      "tool_calls": 3,
+      "model_calls": 5,
+      "models": ["openai/gpt-oss-120b"],
+      "input_tokens": 15071,
+      "output_tokens": 789,
+      "estimated_cost_usd": null,
+      "turn_ms": [2665, 28903, 16282],
+      "error_codes": [],
+      "policies": ["C", "A", "F", "F"],
+      "attempt": 2,
+      "first_attempt_outcome": "INFRA"
+    }
+  ]
+}

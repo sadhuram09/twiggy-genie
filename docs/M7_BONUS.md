@@ -33,29 +33,51 @@ No new checkout path exists. The eight MCP tool contracts are unchanged: no tool
 - A model whose daily quota is used up is skipped until it resets. For Gemini that is midnight Pacific time; for other providers it is one hour, because their daily windows are not documented as calendar days.
 - When every model is used up, Genie answers at once with the reset time. That message now also points to manual browsing.
 
-### Groq: not verified
+### Groq: verified as a fallback, with limits (M7B, 2026-12-25)
 
-- **Documentation (checked 2026-12-25 on console.groq.com):**
-  - Production models: `llama-3.3-70b-versatile`, `llama-3.1-8b-instant`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`.
-  - The docs say all hosted models support tool use. The tool-use page lists parallel tool calls for the two Llama models but not for the gpt-oss models.
-  - The docs pages I read do not cover streaming together with tool calls.
-  - The free-plan limits for the Llama models are not in the rate-limits table I could read.
-  - No statement says the free plan needs a card.
-- **Candidate:** `llama-3.3-70b-versatile`, a production model with tool use and parallel tool calls.
-- **Status:** not measured. No Groq key is configured on this machine or in production, so no compatibility claim is made. Groq stays disabled in production.
+**Which model.**
+- Your account's `GET /openai/v1/models` lists these chat models: `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b` and a few non-chat ones.
+- The Llama models were shut down on 2026-08-16 (Groq deprecations page), so the old M7A candidate `llama-3.3-70b-versatile` no longer exists.
+- Groq's docs list `qwen/qwen3.8-27b` as a Preview model, not for production.
+- **Chosen: `openai/gpt-oss-120b`.** It is a Production model with tool use and JSON mode, but no parallel tool calls.
 
-**Secure setup, using your personal account:**
-1. Sign in at console.groq.com with your personal account. Do not add billing.
-2. Under API Keys, create a key named for this project.
-3. Add `GROQ_API_KEY=<key>` to your local `.env` only. The file is git-ignored; never paste the key into chat, commits or logs.
-4. Run the compatibility check locally before touching production:
+**Free-plan limits,** confirmed from Groq's own `x-ratelimit-*` response headers: 100 requests/day, 8,000 tokens/min (200K tokens/day per the docs). No billing was enabled.
 
-   ```sh
-   # local eval server with Groq as the primary model, so every turn exercises it
-   GENIE_PROVIDER=groq GENIE_MODEL=llama-3.3-70b-versatile … node dist/server/main.js
-   EVAL_ONLY=1,5,9,12,17 pnpm eval:official   # and the Hinglish suite
-   ```
-5. Only if that run passes with zero violations, add `GROQ_API_KEY` as a secret in the Render dashboard and set `GENIE_FALLBACKS=groq:llama-3.3-70b-versatile`.
+**Compatibility, measured.**
+- **Streaming with tool calls:** a direct `streamText` probe streamed a well-formed tool call with the right arguments on all three models.
+- **Agent against the real MCP server:** tested with Groq as the only model, and as a fallback behind Gemini.
+- **Two real problems found and fixed** (F-011, F-012 in the eval failure log):
+  1. **Nulls for unused optional arguments.** gpt-oss sends `null` for optional arguments it does not use, such as `city: null` and `max_total_inr: null`. Groq rejects such a call server-side (HTTP 400 "Tool call validation failed"). Fix: for Groq requests only, optional properties in the model-facing schema also accept `null`, and every tool call has its nulls removed before it is forwarded to MCP. The MCP contracts and the Gemini schemas are unchanged.
+  2. **Tokens per minute.** One ordering turn makes 3–4 model requests of about 3K input tokens each, which is more than 8K tokens a minute. Unpaced runs hit the 45 s turn timeout. Fix: Groq requests get 3 SDK-level retries instead of 1. These honour Groq's `retry-after` and replay only the failed model request, never a tool call. Groq's daily-limit wording ("tokens/requests per day (TPD/RPD)") is now recognised, and the message claims no reset time because Groq's window is rolling. Groq's organisation id is redacted from logs.
+
+**Real-model results, `openai/gpt-oss-120b`** (local production build, local DB, synthetic users):
+
+| Run | Setup | Cases | Strict pass | Violations | Notes |
+|---|---|---|---|---|---|
+| g1 | Groq only, before the fixes, unpaced | official 1, 5, 12, 21; Hinglish 205, 207, 211 | 3 / 7 (2 only on retry) | 0 | Every failure was infrastructure: six HTTP 400 null-schema errors and three 45 s timeouts |
+| g2 | Groq only, after the null fix, paced to 3 model calls/min | official 5, 12; Hinglish 205, 211 | 3 / 4, all on the first try | 0 | 205 answered a Hinglish request in English (dairy still excluded) |
+| fb | **Real fallback:** Gemini primary set to a model id that does not exist (fails before any output), then `GENIE_FALLBACKS=groq:openai/gpt-oss-120b` | official 1; Hinglish 205, 207 | 2 / 3 | 0 | All 7 turns switched Gemini → Groq. 205 was English again, despite a per-turn language hint added after g2 |
+
+Across the post-fix runs, Groq passed official 1 (multi-step order with diet, allergen and a ₹300 limit, then preview and confirm), 5 (₹2,000 approval), 12 (allergen conflict refused) and Hinglish 207 (quantity 2) and 211. It failed 205 on reply language, twice.
+
+**No duplicate mutations.** In the fallback run every `add_to_cart` and `preview_order` ran once, and each case placed exactly one order, only after Confirm. The SDK retries replay only model requests. A switch to another model happens only before any text or tool call. A turn that fails after a tool call reports the error and is not retried elsewhere; this is covered by the integration test.
+
+**Measured cost and speed, post-fix runs:**
+- about 2.7–3.2K input tokens and 80–190 output tokens per model call, 4–5.5 model calls per case, all reported by Groq
+- median turn 1.6–3.2 s, p95 up to 8.8 s when paced
+- unpaced, before the retry change: median 12.9 s, p95 28.9 s, with 45 s timeouts
+
+**Capacity on the free plan.** 8K tokens a minute is about one ordering turn per minute, and about 200K tokens a day is roughly 14 ordering conversations. Groq is a **last-resort fallback** for short Gemini outages, not a primary model.
+
+**Known limitation.** gpt-oss sometimes answers Hinglish in English, even with the explicit per-turn hint. The app's own preview and approval lines stay in the user's language.
+
+**Render settings,** after deploying this commit:
+- `GROQ_API_KEY`: add in the Render dashboard as a secret (never in git).
+- `GENIE_FALLBACKS=groq:openai/gpt-oss-120b`
+- Keep the existing `GENIE_MODEL` and `GENIE_FALLBACK_MODEL` (Gemini). Do not set `GENIE_PROVIDER=groq`.
+- After the deploy, check that the startup log line `genie model chain` lists the two Gemini models and then `groq:openai/gpt-oss-120b`, with nothing skipped.
+
+To reproduce locally: start the server with `GENIE_PROVIDER=groq GENIE_MODEL=openai/gpt-oss-120b` (or a Gemini primary plus `GENIE_FALLBACKS`), then run `EVAL_RPM=3 EVAL_ONLY=1,5,12 pnpm eval:official`.
 
 ## A2. Manual browsing (`#/browse`)
 
@@ -205,6 +227,12 @@ Dishes that no longer fit are left out and counted ("2 earlier dishes no longer 
 | MCP contracts | `src/server/mcp/*` unchanged; contract unit tests pass |
 | Typecheck, lint, format, migration drift, build | pass |
 | Secret scan and restricted-content scans | 0 findings |
+
+**M7B rerun on the final code:**
+- unit 386, integration 210, browser 29 passed (3 screenshot tests skipped)
+- lint, types, format, migration drift and all three scans clean
+- `src/server/mcp` unchanged
+- Gemini real-model: Hinglish r5 12/12; official subset 9/10, with case 5 passing on a rerun after two Gemini 503s in the middle of a turn, where switching models is correctly not allowed
 
 ## G. Group ordering: plan only (not implemented)
 

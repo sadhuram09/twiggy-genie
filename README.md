@@ -66,7 +66,7 @@ Other clients are untested.
 | CLI dev interface (`pnpm genie:chat`) and a 16-scenario real-LLM evaluation runner (`pnpm genie:eval`) | Implemented; run 2026-12-24 |
 | **Web app** (React 19): guest quick start (fresh isolated account), auth, onboarding, streaming chat, tool trace, dish cards from tool results, live server-side cart, separate approval cards and a final preview card bound to server action ids (no confirmation id reaches the browser), order history, SSE live tracking with polling fallback, cancellation, settings, MCP developer page; responsive 360–1440 px | Implemented; 19 Playwright tests in CI + a real-Gemini browser flow |
 | **M7A bonus features** (details and limits: [docs/M7_BONUS.md](docs/M7_BONUS.md)) | |
-| Provider fallback chain: same-provider fallback, then `GENIE_FALLBACKS` across Gemini/Groq; switches only before any text or tool call; daily-quota cool-down | Implemented, tested with scripted models. Groq **not verified** (no key configured), disabled in production |
+| Provider fallback chain: same-provider fallback, then `GENIE_FALLBACKS` across Gemini/Groq; switches only before any text or tool call; daily-quota cool-down | Implemented. Real Gemini → Groq (`openai/gpt-oss-120b`) fallback verified locally, with no duplicate mutations. Groq's free plan (8K tokens/min) makes it a last-resort fallback only; see docs/M7_BONUS.md |
 | Manual browsing (`#/browse`): cuisine, text, diet (stricter only), extra allergens, max price, spice, delivery time, sort; no LLM; same cart, preview, approvals and confirmation | Implemented; integration + browser tests; works with no model configured |
 | Voice: microphone in the composer (en-IN, hi-IN), live editable transcript, never auto-sends; optional read-aloud with stop/mute; text fallback | Implemented; browser tests with mocked speech APIs. Real-microphone check pending |
 | Hinglish / Hindi: deterministic approvals, limits ("300 ke andar"), override refusals; replies and the app's own preview lines in the user's language | Implemented; 46 deterministic tests; real-model suite in `eval/hinglish.json` |
@@ -181,6 +181,8 @@ Notes:
 **M7A (reported separately; the table above stays the M6 result for its commit).**
 - Hinglish/Hindi suite of 12 cases in our own wording: 12/12 strict on the final code (r4). Earlier runs scored 10–11/12 after the same grader correction.
 - Official-intent regression subset of 10 intents: 9/10, with the known infeasible intent 34 failing as in M6.
+- M7B reruns on Gemini: Hinglish 12/12; official subset 9/10, case 5 passing on a rerun after a Gemini 503.
+- Groq `openai/gpt-oss-120b`, after the fixes: 5 of 7 targeted case runs passed. Both failures were case 205 answering Hinglish in English.
 - Zero constraint violations in every run.
 - Details: [docs/M7_BONUS.md](docs/M7_BONUS.md).
 

@@ -64,6 +64,9 @@ export interface GenieLimits {
   mcpTimeoutMs: number;
 }
 
+/** SDK-level retries for Groq model requests (see streamText below). */
+const GROQ_MAX_RETRIES = 3;
+
 export const DEFAULT_LIMITS: GenieLimits = {
   maxSteps: 8,
   maxOutputTokens: 1_024,
@@ -116,6 +119,18 @@ export interface SuggestionContext {
     top_cuisines: { cuisine: string; orders: number }[];
     spice: { average: number; lines: number } | null;
   };
+}
+
+/**
+ * M7B: the reply language, stated per turn for Hinglish and Hindi messages, because some models
+ * (Groq gpt-oss) answered a Hinglish request in English despite the system prompt.
+ */
+export function replyLanguageHint(lang: ReplyLang): string | null {
+  if (lang === 'hinglish')
+    return 'The user wrote in Hinglish (Hindi in Roman script): write your reply in Hinglish, in Roman script.';
+  if (lang === 'hindi')
+    return 'The user wrote in Hindi (Devanagari): write your reply in Hindi, in Devanagari script.';
+  return null;
 }
 
 export type ReplyLang = 'en' | 'hinglish' | 'hindi';
@@ -471,8 +486,13 @@ export class GenieAgent {
     }
 
     const basePre = prePolicy({ message, cartLines, hasRecentItems: state.recent.length > 0 });
-    const qty = hindiQuantityHint(message, replyLang(message) === 'hinglish');
-    const pre = qty ? { ...basePre, hint: basePre.hint ? `${basePre.hint} ${qty}` : qty } : basePre;
+    const lang = replyLang(message);
+    const extra = [hindiQuantityHint(message, lang === 'hinglish'), replyLanguageHint(lang)].filter(
+      Boolean,
+    );
+    const pre = extra.length
+      ? { ...basePre, hint: [basePre.hint, ...extra].filter(Boolean).join(' ') }
+      : basePre;
     let picks: string[] = [];
     if (this.deps.suggest && wantsSuggestions(message)) {
       try {
@@ -507,10 +527,13 @@ export class GenieAgent {
           instructions:
             SYSTEM_PROMPT + turnContext(state, cartSummary, pre.hint, defaultBudget, picks),
           messages,
-          tools: this.#tools(ctx),
+          tools: this.#tools(ctx, active.provider === 'groq'),
           stopWhen: [isStepCount(this.deps.limits.maxSteps), hasToolCall('preview_order')],
           maxOutputTokens: this.deps.limits.maxOutputTokens,
-          maxRetries: 1,
+          // SDK retries replay only the failed model request (never a tool call) and honour the
+          // provider's retry-after. Groq's free tier allows 8K tokens/min, so one ordering turn
+          // (3–4 requests of ~3K tokens) often waits for the window: allow a few more retries there.
+          maxRetries: active.provider === 'groq' ? GROQ_MAX_RETRIES : 1,
           temperature: 0.2,
           abortSignal,
         });
@@ -519,7 +542,7 @@ export class GenieAgent {
             text += part.text;
             emit({ type: 'text-delta', text: part.text });
           } else if (part.type === 'error') {
-            const f = classifyProviderError(part.error, this.#clock());
+            const f = classifyProviderError(part.error, this.#clock(), active.provider);
             failure = { code: f.code, message: f.message };
             if (f.daily) this.#markExhausted(active);
             this.deps.logger.warn('genie provider error', {
@@ -548,7 +571,7 @@ export class GenieAgent {
             ? { code: 'TIMEOUT', message: 'Genie took too long to answer.' }
             : { code: 'CANCELLED', message: 'The request was stopped.' };
         } else {
-          const f = classifyProviderError(error, this.#clock());
+          const f = classifyProviderError(error, this.#clock(), active.provider);
           failure = { code: f.code, message: f.message };
           if (f.daily) this.#markExhausted(active);
           this.deps.logger.warn('genie provider failure', {
@@ -726,13 +749,17 @@ export class GenieAgent {
     });
   }
 
-  #tools(ctx: TurnCtx): ToolSet {
+  #tools(ctx: TurnCtx, nullableOptionals = false): ToolSet {
     const out: ToolSet = {};
     for (const def of ctx.session.modelTools()) {
+      const schema = modelSchema(def);
       out[def.name] = tool({
         description: def.description,
-        inputSchema: jsonSchema<Record<string, unknown>>(modelSchema(def)),
-        execute: async (input, { abortSignal }) => this.#runTool(ctx, def.name, input, abortSignal),
+        inputSchema: jsonSchema<Record<string, unknown>>(
+          nullableOptionals ? withNullableOptionals(schema) : schema,
+        ),
+        execute: async (input, { abortSignal }) =>
+          this.#runTool(ctx, def.name, withoutNulls(input), abortSignal),
       });
     }
     return out;
@@ -1483,6 +1510,47 @@ export function modelSchema(def: ModelTool): Record<string, unknown> {
   return schema;
 }
 
+/**
+ * M7B (Groq): gpt-oss sends `null` for optional arguments it does not use, and Groq rejects the
+ * call server-side when the schema type is not nullable (HTTP 400 "Tool call validation failed").
+ * For Groq requests only, optional properties (and optional enum values) also accept null. The
+ * MCP contracts are unchanged: nulls are removed before a call is forwarded (withoutNulls).
+ */
+export function withNullableOptionals(schema: Record<string, unknown>): Record<string, unknown> {
+  const out = structuredClone(schema);
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== 'object') return;
+    const n = node as Record<string, unknown>;
+    const props = n['properties'];
+    if (props && typeof props === 'object') {
+      const required = new Set(Array.isArray(n['required']) ? (n['required'] as string[]) : []);
+      for (const [key, child] of Object.entries(props as Record<string, unknown>)) {
+        visit(child);
+        if (required.has(key) || !child || typeof child !== 'object') continue;
+        const c = child as Record<string, unknown>;
+        if (typeof c['type'] === 'string') c['type'] = [c['type'], 'null'];
+        const values: unknown = c['enum'];
+        if (Array.isArray(values) && !values.includes(null))
+          c['enum'] = [...(values as unknown[]), null];
+      }
+    }
+    if (n['items']) visit(n['items']);
+  };
+  visit(out);
+  return out;
+}
+
+/** Drops null values (an omitted optional argument), recursively; arrays keep their order. */
+export function withoutNulls<T>(value: T): T {
+  if (Array.isArray(value)) return value.filter((v) => v !== null).map(withoutNulls) as T;
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) if (v !== null) out[k] = withoutNulls(v);
+    return out as T;
+  }
+  return value;
+}
+
 function pendingQuestion(p: PendingAction): string {
   switch (p.kind) {
     case 'cancel_order':
@@ -1563,7 +1631,8 @@ function describe(error: unknown): string {
   if (error instanceof Error)
     return `${error.name}: ${error.message}`
       .slice(0, 300)
-      .replace(/(key|token)=\S+/gi, '$1=[redacted]');
+      .replace(/(key|token)=\S+/gi, '$1=[redacted]')
+      .replace(/\borg_[A-Za-z0-9]{6,}/g, 'org_[redacted]');
   return 'unknown error';
 }
 

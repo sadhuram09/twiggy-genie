@@ -125,6 +125,22 @@ Result: failed searches went from 18 to 0, tool calls per task from 4.47 to 3.45
 - Fix: aliases khoya/khoa/mawa/malai/doodh/chhena/makhan → dairy, mungfali → peanut, akhrot → tree nut, jhinga → shellfish, ande → egg. Unit test added.
 - Verification: r4 case 205 PASS.
 
+### F-011: Groq rejected tool calls that set unused optional arguments to null (M7B)
+- Date (IST): 2026-12-25
+- Run artifact: `…-groq-official.json` and `…-groq-hinglish.json` (g1, Groq `openai/gpt-oss-120b` only)
+- Symptom: six turns failed with HTTP 400 "Tool call validation failed … `/city`: expected string, but got null" (and the same for `/max_total_inr`).
+- Root cause: provider compatibility. gpt-oss writes `null` for optional arguments, and Groq validates the call against the schema before returning it.
+- Severity: task failure (turn error); no safety impact, since no tool ran.
+- Fix: for Groq requests only, optional properties in the model-facing schema also accept `null` (`withNullableOptionals`). Every tool call has its nulls removed before MCP (`withoutNulls`). MCP contracts unchanged; unit test added.
+- Verification: g2 and the fallback run had zero 400s.
+
+### F-012: Groq's tokens-per-minute limit timed out multi-step turns (M7B)
+- Symptom: three turns hit the 45 s timeout. Groq's 429 said to "try again in 382ms", and the single SDK retry was not enough.
+- Root cause: capacity. The free plan allows 8K tokens/min, and an ordering turn makes 3–4 requests of about 3K tokens.
+- Fix: Groq requests get 3 SDK-level retries. These honour `retry-after` and replay only the model request, never a tool. Groq's TPD/RPD daily wording is recognised, with no invented reset time. The runner's existing pacing (`EVAL_RPM=3`) was used for Groq runs.
+- Verification: g2 and the fallback run had no timeouts; median turn 1.6–3.2 s.
+- Not fixed: Groq sometimes answers Hinglish in English (case 205, twice). It is documented as a limitation of the fallback model.
+
 ### E-4: The Hinglish language check missed common words (evaluator bug, M7A)
 - Symptom: a reply such as "…se Rasmalai ₹151 … ya … mil jayega. Inme se kaunsa add karoon?" counted 0 Hinglish words (r3 case 212).
 - Fix: the word list in `scripts/eval/official.ts` was widened. Runs r1–r3 were rescored from their raw transcripts with the same list (see docs/M7_BONUS.md). Run r4 used the corrected runner.

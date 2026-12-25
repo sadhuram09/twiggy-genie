@@ -143,3 +143,14 @@ describe('Hindi names of tracked allergens map to catalogue allergens', () => {
     expect(n.untracked).toEqual([]);
   });
 });
+
+describe('reply-language hint per turn (M7B)', () => {
+  it('states Roman-script Hinglish or Devanagari Hindi, and nothing for English', async () => {
+    const { replyLang, replyLanguageHint } = await import('../../src/server/genie/agent.js');
+    expect(replyLanguageHint(replyLang('mujhe 300 ke andar biryani chahiye'))).toMatch(
+      /Hinglish, in Roman script/,
+    );
+    expect(replyLanguageHint(replyLang('मुझे पनीर वाली कोई डिश दिखाइए'))).toMatch(/Devanagari/);
+    expect(replyLanguageHint(replyLang('show me paneer dishes under 300'))).toBeNull();
+  });
+});

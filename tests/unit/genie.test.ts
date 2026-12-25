@@ -428,12 +428,10 @@ describe('provider fallback chain configuration (M7A)', () => {
   it('parses GENIE_FALLBACKS and skips entries whose key is missing, without calling anyone', async () => {
     const { parseFallbackList, resolveProvider, modelChain } =
       await import('../../src/server/genie/provider.js');
-    expect(parseFallbackList('google:gemini-3.1-flash-lite, groq:llama-3.3-70b-versatile')).toEqual(
-      [
-        { provider: 'google', modelId: 'gemini-3.1-flash-lite' },
-        { provider: 'groq', modelId: 'llama-3.3-70b-versatile' },
-      ],
-    );
+    expect(parseFallbackList('google:gemini-3.1-flash-lite, groq:openai/gpt-oss-120b')).toEqual([
+      { provider: 'google', modelId: 'gemini-3.1-flash-lite' },
+      { provider: 'groq', modelId: 'openai/gpt-oss-120b' },
+    ]);
     expect(() => parseFallbackList('openai:gpt')).toThrow();
     const env = { GOOGLE_GENERATIVE_AI_API_KEY: 'test-key-not-real' };
     const r = resolveProvider(
@@ -441,7 +439,7 @@ describe('provider fallback chain configuration (M7A)', () => {
         GENIE_PROVIDER: 'google',
         GENIE_MODEL: 'gemini-3.5-flash-lite',
         GENIE_FALLBACK_MODEL: 'gemini-3.1-flash-lite',
-        GENIE_FALLBACKS: 'groq:llama-3.3-70b-versatile',
+        GENIE_FALLBACKS: 'groq:openai/gpt-oss-120b',
       },
       env,
     );
@@ -451,7 +449,7 @@ describe('provider fallback chain configuration (M7A)', () => {
       'google:gemini-3.5-flash-lite',
       'google:gemini-3.1-flash-lite',
     ]);
-    expect(r.skipped).toEqual(['groq:llama-3.3-70b-versatile (no GROQ_API_KEY)']);
+    expect(r.skipped).toEqual(['groq:openai/gpt-oss-120b (no GROQ_API_KEY)']);
     const both = resolveProvider(
       { GENIE_PROVIDER: 'google', GENIE_MODEL: 'a', GENIE_FALLBACKS: 'groq:b,google:a' },
       { ...env, GROQ_API_KEY: 'test-key-not-real' },
@@ -460,5 +458,79 @@ describe('provider fallback chain configuration (M7A)', () => {
       'google:a',
       'groq:b',
     ]);
+  });
+});
+
+describe('Groq rate limits (M7B, wording from a real Groq 429)', () => {
+  const groq429 = (limit: string) =>
+    Object.assign(
+      new Error(
+        `Rate limit reached for model \`openai/gpt-oss-120b\` in organization \`org_x\` service tier \`on_demand\` on ${limit}: Limit 8000, Used 4797, Requested 3254. Please try again in 382.5ms.`,
+      ),
+      { statusCode: 429 },
+    );
+  it('tokens per minute is a short burst limit, not a daily quota', async () => {
+    const { classifyProviderError } = await import('../../src/server/genie/provider.js');
+    const f = classifyProviderError(groq429('tokens per minute (TPM)'), new Date(), 'groq');
+    expect(f).toMatchObject({ code: 'RATE_LIMITED', daily: false });
+  });
+  it('tokens or requests per day is daily, with no invented reset time', async () => {
+    const { classifyProviderError, ROLLING_QUOTA_MESSAGE } =
+      await import('../../src/server/genie/provider.js');
+    for (const limit of ['tokens per day (TPD)', 'requests per day (RPD)']) {
+      const f = classifyProviderError(groq429(limit), new Date(), 'groq');
+      expect(f).toMatchObject({ code: 'RATE_LIMITED', daily: true });
+      expect(f.message).toBe(ROLLING_QUOTA_MESSAGE);
+      expect(f.message).not.toMatch(/IST/);
+    }
+  });
+});
+
+describe('Groq tool schemas accept null for unused optional arguments (M7B)', () => {
+  it('makes only optional properties nullable and strips nulls before MCP', async () => {
+    const { withNullableOptionals, withoutNulls } = await import('../../src/server/genie/agent.js');
+    const schema = {
+      type: 'object',
+      required: ['query'],
+      properties: {
+        query: { type: 'string' },
+        city: { type: 'string' },
+        max_total_inr: { type: 'number' },
+        sort: { type: 'string', enum: ['rating', 'price'] },
+        items: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['dish_id'],
+            properties: { dish_id: { type: 'string' }, note: { type: 'string' } },
+          },
+        },
+      },
+    };
+    const n = withNullableOptionals(schema) as unknown as {
+      properties: Record<
+        string,
+        {
+          type: unknown;
+          enum?: unknown[];
+          items?: { properties: Record<string, { type: unknown }> };
+        }
+      >;
+    };
+    expect(n.properties['query']?.type).toBe('string'); // required: unchanged
+    expect(n.properties['city']?.type).toEqual(['string', 'null']);
+    expect(n.properties['max_total_inr']?.type).toEqual(['number', 'null']);
+    expect(n.properties['sort']?.enum).toEqual(['rating', 'price', null]);
+    expect(n.properties['items']?.items?.properties['dish_id']?.type).toBe('string');
+    expect(n.properties['items']?.items?.properties['note']?.type).toEqual(['string', 'null']);
+    expect(schema.properties.city.type).toBe('string'); // input not mutated
+    expect(
+      withoutNulls({
+        query: 'paneer',
+        city: null,
+        max_total_inr: null,
+        items: [{ dish_id: 'd', note: null }],
+      }),
+    ).toEqual({ query: 'paneer', items: [{ dish_id: 'd' }] });
   });
 });
