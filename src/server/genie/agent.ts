@@ -14,7 +14,12 @@ import { GenieMcpSession, TRUSTED_ONLY_ARGS } from './mcp-client.js';
 import { classifyOutcome, prePolicy } from './policy.js';
 import { SYSTEM_PROMPT, turnContext } from './prompt.js';
 import type { GenieProvider } from './provider.js';
-import { classifyProviderError, estimateCostUsd } from './provider.js';
+import {
+  classifyProviderError,
+  dailyQuotaMessage,
+  estimateCostUsd,
+  nextPacificMidnight,
+} from './provider.js';
 import type { GenieState, PendingAction, RecentItem } from './state.js';
 import type { ConversationStore, LockedConversation } from './store.js';
 import { MAX_MESSAGE_CHARS } from './store.js';
@@ -133,6 +138,8 @@ interface TurnCtx {
 export class GenieAgent {
   readonly #clock: () => Date;
   readonly #open: (opts: GenieMcpOptions) => Promise<GenieMcpSession>;
+  /** Models whose provider reported the daily quota used up → epoch ms when it resets. */
+  readonly #exhaustedUntil = new Map<string, number>();
 
   constructor(private readonly deps: GenieDeps) {
     this.#clock = deps.clock ?? (() => new Date());
@@ -424,8 +431,9 @@ export class GenieAgent {
             text += part.text;
             emit({ type: 'text-delta', text: part.text });
           } else if (part.type === 'error') {
-            const f = classifyProviderError(part.error);
+            const f = classifyProviderError(part.error, this.#clock());
             failure = { code: f.code, message: f.message };
+            if (f.daily) this.#markExhausted(active.modelId);
             this.deps.logger.warn('genie provider error', {
               model: active.modelId,
               code: f.code,
@@ -452,8 +460,9 @@ export class GenieAgent {
             ? { code: 'TIMEOUT', message: 'Genie took too long to answer.' }
             : { code: 'CANCELLED', message: 'The request was stopped.' };
         } else {
-          const f = classifyProviderError(error);
+          const f = classifyProviderError(error, this.#clock());
           failure = { code: f.code, message: f.message };
+          if (f.daily) this.#markExhausted(active.modelId);
           this.deps.logger.warn('genie provider failure', {
             model: active.modelId,
             code: f.code,
@@ -463,11 +472,35 @@ export class GenieAgent {
         }
       }
     };
-    await attempt();
+    // A model whose daily quota is known to be used up is not called again until it resets:
+    // go straight to the fallback, or fail fast with the reset time when both are exhausted.
+    if (
+      this.#exhausted(active.modelId) &&
+      provider.fallback &&
+      !this.#exhausted(provider.fallback.modelId)
+    ) {
+      this.deps.logger.info('genie skipping exhausted model', {
+        from: active.modelId,
+        to: provider.fallback.modelId,
+      });
+      active = provider.fallback;
+    }
+    if (this.#exhausted(active.modelId)) {
+      failure = { code: 'RATE_LIMITED', message: dailyQuotaMessage(this.#clock()) };
+    } else {
+      await attempt();
+    }
     // One fallback attempt, only if nothing has been said or done yet in this turn.
     const busy = (f: { code: string } | null): boolean =>
       f !== null && (f.code === 'RATE_LIMITED' || f.code === 'PROVIDER_BUSY');
-    if (busy(failure) && provider.fallback && ctx.toolCalls === 0 && text.length === 0) {
+    if (
+      busy(failure) &&
+      provider.fallback &&
+      active.modelId !== provider.fallback.modelId &&
+      !this.#exhausted(provider.fallback.modelId) &&
+      ctx.toolCalls === 0 &&
+      text.length === 0
+    ) {
       this.deps.logger.info('genie using fallback model', {
         from: active.modelId,
         to: provider.fallback.modelId,
@@ -566,6 +599,19 @@ export class GenieAgent {
   }
 
   /** The model's tool set: 7 MCP tools with trusted-only arguments removed from the schemas. */
+  #exhausted(modelId: string): boolean {
+    const until = this.#exhaustedUntil.get(modelId);
+    return until !== undefined && this.#clock().getTime() < until;
+  }
+
+  #markExhausted(modelId: string): void {
+    this.#exhaustedUntil.set(modelId, nextPacificMidnight(this.#clock()).getTime());
+    this.deps.logger.warn('genie model daily quota exhausted', {
+      model: modelId,
+      until: nextPacificMidnight(this.#clock()).toISOString(),
+    });
+  }
+
   #tools(ctx: TurnCtx): ToolSet {
     const out: ToolSet = {};
     for (const def of ctx.session.modelTools()) {

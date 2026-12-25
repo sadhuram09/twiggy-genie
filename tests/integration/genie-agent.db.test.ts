@@ -573,6 +573,36 @@ describe('failures and limits', () => {
     expect(of(events, 'done')[0]?.usage?.model).toBe('fallback');
   });
 
+  it('a model out of daily quota is skipped until reset; both out fails fast with the reset time', async () => {
+    const { uid, conv } = await user();
+    const daily = {
+      throws: 'You exceeded your current quota',
+      status: 429,
+      body: '{"error":{"details":[{"violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}',
+    };
+    const fb = new ScriptedModel();
+    const agent = withFallback(fb);
+    const run = async (msg: string) => {
+      const events: GenieEvent[] = [];
+      await agent.sendMessage(uid, conv, msg, (e) => events.push(e));
+      return events;
+    };
+    llm.script(daily);
+    fb.script({ text: 'Fallback here.' }, { text: 'Fallback again.' }, daily);
+    expect(of(await run('hello'), 'done')[0]?.usage?.model).toBe('fallback');
+    const primaryCalls = llm.calls.length;
+    // The exhausted primary is not called again: straight to the fallback.
+    expect(of(await run('hi again'), 'done')[0]?.usage?.model).toBe('fallback');
+    expect(llm.calls.length).toBe(primaryCalls);
+    // The fallback runs out too: the next turn fails fast without calling either model.
+    await run('third');
+    const before = { p: llm.calls.length, f: fb.calls.length };
+    const last = await run('fourth');
+    expect({ p: llm.calls.length, f: fb.calls.length }).toEqual(before);
+    expect(of(last, 'error')[0]).toMatchObject({ code: 'RATE_LIMITED', recoverable: true });
+    expect(of(last, 'error')[0]?.message).toMatch(/daily AI quota is used up/);
+  });
+
   it('never retries on the fallback after a tool call, and reports RATE_LIMITED', async () => {
     const { uid, conv, token } = await user();
     const fb = new ScriptedModel();

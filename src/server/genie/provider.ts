@@ -109,10 +109,15 @@ const PRICES: Record<string, Price[]> = {
  * distinguished so the UI can say "try again in a minute"; the log detail carries the provider's
  * quota id and retry delay when it reports them (never request data or the key).
  */
-export function classifyProviderError(error: unknown): {
+export function classifyProviderError(
+  error: unknown,
+  now: Date = new Date(),
+): {
   code: 'RATE_LIMITED' | 'PROVIDER_BUSY' | 'PROVIDER_ERROR';
   message: string;
   detail: Record<string, unknown>;
+  /** The provider's per-day quota is used up (not a per-minute burst limit). */
+  daily: boolean;
 } {
   const inner = innermost(error);
   const status = numberField(inner, 'statusCode');
@@ -126,10 +131,14 @@ export function classifyProviderError(error: unknown): {
   if (value) detail['quota_value'] = Number(value);
   if (retry) detail['retry_after_s'] = Number(retry);
   if (status === 429 || /exceeded your current quota|rate limit/i.test(text)) {
+    const daily = /per ?day/i.test(quota ?? '') || /requests per day/i.test(`${body} ${text}`);
     return {
       code: 'RATE_LIMITED',
-      message: 'The AI provider is rate-limiting requests right now. Please try again in a minute.',
+      message: daily
+        ? dailyQuotaMessage(now)
+        : 'The AI provider is rate-limiting requests right now. Please try again in a minute.',
       detail,
+      daily,
     };
   }
   if (status === 503 || /high demand|overloaded|unavailable/i.test(text)) {
@@ -137,9 +146,49 @@ export function classifyProviderError(error: unknown): {
       code: 'PROVIDER_BUSY',
       message: 'The AI model is overloaded right now. Please try again shortly.',
       detail,
+      daily: false,
     };
   }
-  return { code: 'PROVIDER_ERROR', message: 'The language model returned an error.', detail };
+  return {
+    code: 'PROVIDER_ERROR',
+    message: 'The language model returned an error.',
+    detail,
+    daily: false,
+  };
+}
+
+/** User-facing text when the free daily model quota is used up (it resets at Pacific midnight). */
+export function dailyQuotaMessage(now: Date): string {
+  const reset = nextPacificMidnight(now).toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+  return `Genie's free daily AI quota is used up; it resets at about ${reset} IST. Your cart, the Review order button, checkout and order tracking still work without Genie.`;
+}
+
+/** The next midnight in US Pacific time, when Gemini free-tier daily quotas reset. */
+export function nextPacificMidnight(now: Date): Date {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+  }).formatToParts(now);
+  const part = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+  const hourInLa = (d: Date) =>
+    Number(
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/Los_Angeles',
+        hour: 'numeric',
+        hourCycle: 'h23',
+      }).format(d),
+    );
+  for (const offset of [8, 7]) {
+    const candidate = new Date(Date.UTC(part('year'), part('month') - 1, part('day') + 1, offset));
+    if (hourInLa(candidate) === 0) return candidate;
+  }
+  return new Date(Date.UTC(part('year'), part('month') - 1, part('day') + 1, 8));
 }
 
 function innermost(error: unknown): unknown {

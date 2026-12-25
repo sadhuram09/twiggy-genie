@@ -388,3 +388,36 @@ describe('turnContext default budget (M5.2)', () => {
     expect(turnContext(initialState(), null, null, null)).not.toMatch(/Default budget/);
   });
 });
+
+describe('daily model quota (M6 incident: both free daily quotas ran out)', () => {
+  it('recognises a per-day quota and gives the reset time in IST', async () => {
+    const { classifyProviderError, nextPacificMidnight } =
+      await import('../../src/server/genie/provider.js');
+    const body =
+      '{"error":{"details":[{"violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"500"}]}]}}';
+    const now = new Date('2026-12-25T06:00:00Z'); // 22:00 PST on Dec 24
+    const f = classifyProviderError(
+      Object.assign(new Error('You exceeded your current quota'), {
+        statusCode: 429,
+        responseBody: body,
+      }),
+      now,
+    );
+    expect(f).toMatchObject({ code: 'RATE_LIMITED', daily: true });
+    expect(f.message).toMatch(/daily AI quota is used up; it resets at about 1:30\s?pm IST/i);
+    expect(f.message).toMatch(/checkout and order tracking still work/);
+    expect(nextPacificMidnight(now).toISOString()).toBe('2026-12-25T08:00:00.000Z');
+    // Summer time: midnight PDT is 07:00 UTC.
+    expect(nextPacificMidnight(new Date('2026-07-01T12:00:00Z')).toISOString()).toBe(
+      '2026-07-02T07:00:00.000Z',
+    );
+  });
+  it('a per-minute limit keeps the short "try again in a minute" message', async () => {
+    const { classifyProviderError } = await import('../../src/server/genie/provider.js');
+    const f = classifyProviderError(
+      Object.assign(new Error('You exceeded your current quota'), { statusCode: 429 }),
+    );
+    expect(f).toMatchObject({ code: 'RATE_LIMITED', daily: false });
+    expect(f.message).toMatch(/in a minute/);
+  });
+});
