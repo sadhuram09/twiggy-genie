@@ -117,16 +117,19 @@ export function Welcome({
           Tell Genie what you feel like eating. <em>You</em> approve every order.
         </h1>
         <p className="lede">
-          Genie searches real restaurant menus across six Indian cities, respects your diet,
-          allergies and budget, fills your cart, and waits for your explicit confirmation before
-          placing a (simulated) order.
+          Genie searches a demo catalogue of restaurants in six Indian cities (from the Twiggy
+          dataset), respects your diet, allergies and budget, fills your cart, and waits for your
+          explicit confirmation before placing a simulated order.
         </p>
+        <a className="btn btn-primary btn-sm only-mobile jump-start" href="#auth-card">
+          Start with a guest account <span aria-hidden="true">↓</span>
+        </a>
         <ul className="pillars">
           <li>
             <Icon name="shield" />
             <div>
-              <strong>Safe by design</strong>
-              <span>Diet and allergy rules are enforced by the server, not the AI.</span>
+              <strong>Rules enforced in code</strong>
+              <span>Diet and recorded-allergen rules are checked by the server, not the AI.</span>
             </div>
           </li>
           <li>
@@ -140,13 +143,16 @@ export function Welcome({
             <Icon name="plug" />
             <div>
               <strong>Open MCP tools</strong>
-              <span>The same 8 tools Genie uses are available to any MCP client.</span>
+              <span>
+                The same 8 tools Genie uses, for MCP clients that support Streamable HTTP with a
+                bearer token.
+              </span>
             </div>
           </li>
         </ul>
       </section>
 
-      <section className="auth-card" aria-labelledby="auth-h">
+      <section id="auth-card" className="auth-card" aria-labelledby="auth-h">
         {expired ? <Notice tone="warn">Your session expired. Please sign in again.</Notice> : null}
         {mode === 'start' ? (
           <>

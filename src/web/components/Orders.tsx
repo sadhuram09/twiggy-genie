@@ -4,7 +4,7 @@ import type { OrderDetail, OrderStatus, OrderSummary, Track } from '../lib/api';
 import { ApiError, api } from '../lib/api';
 import { STATUS_LABEL, clock, inr, relTime } from '../lib/format';
 import { href } from '../lib/router';
-import { Button, DietMark, Icon, Notice } from './ui';
+import { Button, DietMark, Icon, Notice, OrderRef } from './ui';
 
 const FLOW: OrderStatus[] = ['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED'];
 
@@ -43,7 +43,7 @@ function OrderList() {
                 <strong>{o.restaurant.name}</strong>
                 <span className="muted small">
                   {o.item_count} item{o.item_count === 1 ? '' : 's'} · {relTime(o.placed_at)} ·{' '}
-                  <code>{o.order_id}</code>
+                  <OrderRef id={o.order_id} />
                 </span>
               </div>
               <div className="order-row-end">
@@ -193,8 +193,9 @@ function OrderDetailView({ id }: { id: string }) {
         <div>
           <h1 id="order-h">{order.restaurant.name}</h1>
           <p className="muted">
-            <code>{order.order_id}</code> · placed {clock(order.placed_at)} · {inr(order.total_inr)}
+            placed {clock(order.placed_at)} · {inr(order.total_inr)}
           </p>
+          <OrderRef id={order.order_id} full />
         </div>
         <div className="order-head-end">
           <span className={`status status-${track.status.toLowerCase()}`}>
@@ -238,16 +239,27 @@ function OrderDetailView({ id }: { id: string }) {
                 ))}
               </ol>
               {track.status !== 'DELIVERED' && track.eta_minutes_remaining !== null ? (
-                <p className="eta">
+                <div className="eta">
                   <Icon name="clock" />
-                  <span>
-                    About <strong>{track.eta_minutes_remaining} min</strong> to go
-                    {track.estimated_delivery_at
-                      ? ` (around ${clock(track.estimated_delivery_at)})`
-                      : ''}
-                    . Estimate only.
-                  </span>
-                </p>
+                  <dl className="eta-facts">
+                    <div>
+                      <dt>Estimated delivery time</dt>
+                      <dd>~{order.eta_minutes} min (restaurant estimate)</dd>
+                    </div>
+                    <div>
+                      <dt>{track.time_scale < 1 ? 'Demo clock' : 'Time left'}</dt>
+                      <dd>
+                        about <strong>{track.eta_minutes_remaining} min</strong> left
+                        {track.estimated_delivery_at
+                          ? ` (around ${clock(track.estimated_delivery_at)})`
+                          : ''}
+                        {track.time_scale < 1
+                          ? `, because the simulation runs ${Math.round(1 / track.time_scale)}× faster`
+                          : ''}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
               ) : null}
             </>
           )}
@@ -258,7 +270,7 @@ function OrderDetailView({ id }: { id: string }) {
                 ? 'Live updates unavailable; refreshing every few seconds.'
                 : 'Final status.'}
             {track.time_scale < 1
-              ? ` Demo time runs ${Math.round(1 / track.time_scale)}× faster.`
+              ? ` Simulated delivery: status changes ${Math.round(1 / track.time_scale)}× faster than real time.`
               : ''}
           </p>
 

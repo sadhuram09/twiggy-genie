@@ -377,3 +377,14 @@ describe('userNamedCity (guessed search city is dropped unless the user named it
     expect(userNamedCity('', 'Chennai')).toBe(false);
   });
 });
+
+describe('turnContext default budget (M5.2)', () => {
+  it('states the default budget as a preference, never a guarantee', async () => {
+    const { turnContext } = await import('../../src/server/genie/prompt.js');
+    const ctx = turnContext(initialState(), null, null, 400);
+    expect(ctx).toMatch(/Default budget from the profile: ₹400/);
+    expect(ctx).toMatch(/not a hard limit/);
+    expect(ctx).toMatch(/Delivery fee and taxes/);
+    expect(turnContext(initialState(), null, null, null)).not.toMatch(/Default budget/);
+  });
+});

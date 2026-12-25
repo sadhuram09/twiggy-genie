@@ -84,7 +84,7 @@ export function Workspace({
       </a>
       <header className="topbar">
         <IconButton
-          className="only-narrow"
+          className="only-narrow nav-toggle"
           icon="bars"
           label="Open navigation"
           onClick={() => setNavOpen(true)}
@@ -133,7 +133,7 @@ export function Workspace({
       />
 
       <nav className="sidebar" aria-label="Conversations and pages">
-        <div className="sidebar-head only-narrow">
+        <div className="sidebar-head only-narrow nav-drawer-head">
           <span>Menu</span>
           <IconButton icon="x" label="Close navigation" onClick={() => setNavOpen(false)} />
         </div>

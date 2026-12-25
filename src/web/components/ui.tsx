@@ -1,4 +1,7 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import { useState } from 'react';
+
+import { orderRef } from '../lib/format';
 
 const PATHS: Record<string, ReactNode> = {
   search: (
@@ -128,9 +131,9 @@ export function DietMark({ vegType }: { vegType: string }) {
 
 export function Spice({ level }: { level: number | null }) {
   if (level === null) return null;
-  const label = level <= 0 ? 'Not spicy' : `Spice ${level} of 5`;
+  const label = level <= 0 ? 'Not spicy' : `Spice level ${level} of 5`;
   return (
-    <span className="spice" aria-label={label} title={label}>
+    <span className="spice" role="img" aria-label={label} title={label}>
       {Array.from({ length: 5 }, (_, i) => (
         <span key={i} className={i < level ? 'on' : ''} aria-hidden="true" />
       ))}
@@ -208,5 +211,34 @@ export function Logo() {
         <path d="m22 6 .8 2.2L25 9l-2.2.8L22 12l-.8-2.2L19 9l2.2-.8L22 6Z" fill="#fff" />
       </svg>
     </span>
+  );
+}
+
+export function OrderRef({ id, full = false }: { id: string; full?: boolean }) {
+  const [copied, setCopied] = useState(false);
+  if (!full) {
+    return (
+      <code className="order-ref" title={`Order ID ${id}`}>
+        {orderRef(id)}
+      </code>
+    );
+  }
+  return (
+    <details className="order-id">
+      <summary>
+        Order <code className="order-ref">{orderRef(id)}</code>
+        <span className="sr-only"> (show the full order ID)</span>
+      </summary>
+      <code className="order-id-full">{id}</code>{' '}
+      <button
+        type="button"
+        className="link small"
+        onClick={() => {
+          void navigator.clipboard?.writeText(id).then(() => setCopied(true));
+        }}
+      >
+        <Icon name="copy" size={13} /> {copied ? 'Copied' : 'Copy'}
+      </button>
+    </details>
   );
 }

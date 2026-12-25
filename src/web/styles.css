@@ -1161,6 +1161,52 @@ textarea:focus {
 }
 .dish-allergens {
   margin-bottom: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.dish-allergens .mini {
+  margin-right: 0;
+}
+.dish-price-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 2px;
+}
+.dish-price-row .price {
+  font-size: 1.1rem;
+}
+.budget-fit {
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+.budget-ok {
+  background: var(--green-50);
+  color: var(--green-700);
+  border-color: var(--green-100);
+}
+.budget-warn {
+  background: var(--amber-100);
+  color: #7a3f05;
+  border-color: #f2cf9b;
+}
+.budget-stop {
+  background: var(--red-50);
+  color: var(--red-700);
+}
+.mini-ok {
+  background: var(--green-50);
+  color: var(--green-700);
+}
+.dish-note {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-top: 6px;
 }
 .inline-confirm {
   background: var(--amber-50);
@@ -1837,6 +1883,46 @@ meter {
   }
 }
 
+/* Small laptops (1024–1279px) on the chat page: the navigation becomes a drawer so the
+   conversation keeps a readable width next to the cart. */
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .app:has(.main-chat) {
+    grid-template-columns: minmax(0, 1fr) 300px;
+    grid-template-areas:
+      'top top'
+      'main cart';
+  }
+  .app:has(.main-chat) .nav-toggle {
+    display: inline-flex !important;
+  }
+  .app:has(.main-chat) .nav-drawer-head {
+    display: flex !important;
+  }
+  .app:has(.main-chat) .sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 40;
+    width: min(320px, 88vw);
+    box-shadow: 0 8px 32px rgba(15, 46, 36, 0.18);
+    transition: transform 0.2s ease;
+    transform: translateX(-100%);
+    visibility: hidden;
+  }
+  .app.nav-open:has(.main-chat) .sidebar {
+    transform: none;
+    visibility: visible;
+  }
+  .app.nav-open:has(.main-chat) .scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 46, 36, 0.35);
+    z-index: 30;
+  }
+}
+
 /* Tablet and below: sidebar and cart become drawers. */
 @media (max-width: 1023px) {
   .app,
@@ -1910,6 +1996,38 @@ meter {
   }
   .only-mobile {
     display: flex !important;
+  }
+  /* Compact onboarding: the guest form is reachable within the first screen. */
+  .welcome {
+    gap: 18px;
+    padding-top: 20px;
+  }
+  .hero h1 {
+    font-size: 1.55rem;
+  }
+  .lede {
+    font-size: 0.98rem;
+    margin-top: 10px;
+  }
+  .jump-start {
+    display: inline-flex !important;
+    margin-top: 14px;
+    min-height: 44px;
+  }
+  .pillars {
+    margin-top: 16px;
+    gap: 8px;
+  }
+  .pillars li {
+    align-items: center;
+  }
+  .pillars span {
+    display: none;
+  }
+  .pillars .icon {
+    width: 28px;
+    height: 28px;
+    padding: 5px;
   }
   .topbar {
     padding: 0 8px;
@@ -2059,5 +2177,58 @@ meter {
   .sidebar,
   .cart-panel {
     position: fixed;
+  }
+}
+
+/* ─── M5.2: order references and delivery-time facts ───────────────────── */
+.order-ref {
+  font-size: 0.85em;
+  letter-spacing: 0.02em;
+}
+.order-id {
+  margin-top: 4px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.order-id summary {
+  cursor: pointer;
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.order-id-full {
+  overflow-wrap: anywhere;
+}
+.eta-facts {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+.eta-facts dt {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.eta-facts dd {
+  margin: 0;
+}
+.card-inactive.is-done {
+  color: var(--green-700);
+}
+.eta {
+  align-items: flex-start;
+}
+
+/* Touch screens: comfortable targets for small controls (about 44px). */
+@media (pointer: coarse) {
+  .btn-sm {
+    min-height: 44px;
+  }
+  .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .order-id summary {
+    min-height: 44px;
   }
 }

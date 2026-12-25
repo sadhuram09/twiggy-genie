@@ -103,7 +103,7 @@ test('a cart change after the preview makes the preview inactive; Genie checkout
     .click();
   await expect(c.locator('.qty').first()).toHaveText('2');
   await expect(preview.getByRole('button', { name: /Confirm & place order/ })).toHaveCount(0);
-  await expect(preview).toContainText('No longer active');
+  await expect(preview).toContainText('No longer valid: your cart changed');
 
   // A fresh preview reflects the new quantity.
   await c.getByRole('button', { name: 'Review order' }).click();

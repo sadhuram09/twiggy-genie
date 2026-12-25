@@ -45,3 +45,8 @@ export const DIET_LABEL: Record<string, string> = {
   eggetarian: 'Eggetarian',
   nonveg: 'Non-veg',
 };
+
+/** Short order reference for display; the complete id stays available (title, copy). */
+export function orderRef(id: string): string {
+  return `#${id.replace(/^ord_/, '').slice(-6)}`;
+}

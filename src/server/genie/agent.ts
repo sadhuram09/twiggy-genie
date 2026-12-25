@@ -369,12 +369,14 @@ export class GenieAgent {
     // Live cart for context (trusted read; not a model tool call).
     let cartSummary: string | null = null;
     let cartLines = 0;
+    let defaultBudget: number | null = null;
     const cart = await session.callTrusted('view_cart', {});
     if (cart.ok) {
       const view = cartView(cart.data);
       if (view) {
         emit({ type: 'cart-updated', cart: view });
         cartLines = view.lines.length;
+        defaultBudget = view.default_budget_inr;
         state.cart_version = cartVersionOf(cart.data);
         cartSummary =
           view.lines.length === 0
@@ -408,7 +410,7 @@ export class GenieAgent {
       try {
         const result = streamText({
           model: active.model,
-          instructions: SYSTEM_PROMPT + turnContext(state, cartSummary, pre.hint),
+          instructions: SYSTEM_PROMPT + turnContext(state, cartSummary, pre.hint, defaultBudget),
           messages,
           tools: this.#tools(ctx),
           stopWhen: [isStepCount(this.deps.limits.maxSteps), hasToolCall('preview_order')],

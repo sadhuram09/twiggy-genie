@@ -59,12 +59,43 @@ The food-ordering web app in `src/web`. It is React 19 and Vite 8, served by the
 - **Real-model browser flow (`pnpm test:e2e:live`, not in CI).** Against a server running real Gemini: sign in, preferences, ask, recommendations, add, change quantity, preview requested in chat, approve, order, live tracking, status asked in chat. Passed on 2026-12-24 with `gemini-3.5-flash-lite`.
 - **Screenshots.** `SCREENSHOT_DIR=… pnpm test:e2e screenshots` captures real screenshots outside the repository. They are not committed.
 
-## Bundle (vite build, 2026-12-24)
+## Bundle (vite build)
 
-| | raw | gzip |
+| | M5 (2026-12-24) raw / gzip | M5.2 (2026-12-25) raw / gzip |
 |---|---|---|
-| JS | 287 kB | 88 kB |
-| CSS | 28 kB | 6.6 kB |
+| JS | 287 kB / 88 kB | 291 kB / 88 kB |
+| CSS | 28 kB / 6.6 kB | 31 kB / 6.9 kB |
+
+## M5.2 polish (2026-12-25)
+
+- **Budget.**
+  - Dish cards label one portion against the profile's default budget ("Within" / "Above ₹X budget"), or against a hard limit stated in the conversation. Both values come from the server.
+  - Dishes within the budget are listed first; otherwise the tool's order is kept.
+  - A note says that delivery fee and taxes are added in the preview.
+  - Genie's per-turn context states that the default budget is a preference, not a limit, and that it must not claim that every option fits.
+  - Hard-limit enforcement is unchanged; it stays on the server.
+- **Claims.**
+  - The app describes a demo catalogue from the Twiggy dataset, not "real" or "live" menus.
+  - MCP compatibility means clients that support Streamable HTTP with a bearer token.
+  - "Safe by design" became "Rules enforced in code" (recorded allergens).
+- **Checkout cards.**
+  - An inactive card says why: approved (the amount only, for budget approvals), confirmed, declined, expired, invalidated by a cart change, or closed by a chat reply. The reason comes only from what the client observed; the server stays authoritative.
+  - A new active card scrolls fully into view only if the user is following the conversation, and the scroll respects reduced motion.
+- **Dish cards.**
+  - Price and budget appear on one prominent row; rating, ETA and spice on the next.
+  - Labels show the diet fit and "no recorded <allergen>" for the user's own allergens.
+  - The spice meter has an accessible name, and rating and ETA have screen-reader text.
+- **Orders.**
+  - Orders show a short reference (`#` plus the last 6 characters); the full ID is in a disclosure with a copy button.
+  - Tracking separates the real-world delivery estimate from the accelerated demo clock.
+- **Layout.**
+  - At 1024–1279 px the navigation on the chat page becomes a drawer, which widens the conversation.
+  - The mobile onboarding is shorter, with a "Start with a guest account" jump link on the first screen.
+  - Small controls get about 44 px targets on touch screens.
+- **Tests.**
+  - `tests/e2e/polish.spec.ts` (3): budget labels and ordering; the approved-exception wording, the short reference and the ETA facts; and the 1024 px drawer.
+  - Unit tests: `web-format.test.ts` and the budget context in `genie.test.ts`.
+  - The invalidation e2e test now expects the specific reason.
 
 ## Known limitations
 

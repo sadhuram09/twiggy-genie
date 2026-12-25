@@ -33,8 +33,14 @@ export function turnContext(
   state: GenieState,
   cartSummary: string | null,
   policyHint: string | null,
+  defaultBudget: number | null = null,
 ): string {
   const parts: string[] = [];
+  if (defaultBudget !== null) {
+    parts.push(
+      `Default budget from the profile: ₹${defaultBudget} per order. It is a preference, not a hard limit: prefer dishes within it, and when you mention a dish above it, say that it is above the default budget (the app asks for an extra approval). Never say every option fits the budget unless each price is within it. Delivery fee and taxes are added at checkout, so only the preview total shows whether the whole order fits.`,
+    );
+  }
   if (state.limit_inr !== null) {
     parts.push(
       `Spending limit stated by the user: ₹${state.limit_inr} for the whole order. It is a hard limit: search with max_price_inr at or below it and pass max_total_inr: ${state.limit_inr} to preview_order.`,

@@ -4,11 +4,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DishCard, GenieEvent } from '../../shared/genie-events';
 import type { ConversationDetail, ConversationSummary, OrderSummary, Profile } from '../lib/api';
 import { ApiError, api, streamMessage } from '../lib/api';
+import { budgetFirst, budgetFit } from '../lib/budget';
 import { DIET_LABEL, allergenLabel, inr } from '../lib/format';
 import { href } from '../lib/router';
 import type { ActionCard, Turn } from '../lib/turns';
 import { TOOL_ICON, applyEvent, emptyAssistant, liveActionAfter, userTurn } from '../lib/turns';
-import { Button, DietMark, Icon, Notice, Spice } from './ui';
+import { Button, DietMark, Icon, Notice, OrderRef, Spice } from './ui';
 
 const SUGGESTIONS = [
   'Find something spicy under ₹300',
@@ -48,6 +49,13 @@ export function Chat({
   const [busy, setBusy] = useState(false);
   const [deciding, setDeciding] = useState<string | null>(null);
   const [expired, setExpired] = useState<Set<string>>(new Set());
+  /** Why a card is no longer active, when this client knows it (server state stays authoritative). */
+  const [outcomes, setOutcomes] = useState<Map<string, Outcome>>(new Map());
+  const settle = useCallback(
+    (id: string | null, outcome: Outcome) =>
+      id && setOutcomes((m) => (m.has(id) ? m : new Map(m).set(id, outcome))),
+    [],
+  );
   const [draft, setDraft] = useState('');
   const [status, setStatus] = useState('');
   const abortRef = useRef<AbortController | null>(null);
@@ -106,9 +114,12 @@ export function Chat({
   useEffect(() => {
     if (cartEpoch !== epochAtMount.current) {
       epochAtMount.current = cartEpoch;
-      setLiveAction(null);
+      setLiveAction((cur) => {
+        settle(cur, 'invalidated');
+        return null;
+      });
     }
-  }, [cartEpoch]);
+  }, [cartEpoch, settle]);
 
   // Keep the newest message in view unless the user scrolled up to read.
   useEffect(() => {
@@ -165,6 +176,7 @@ export function Chat({
     setBusy(true);
     setDraft('');
     stick.current = true;
+    const openAction = liveAction;
     setLiveAction(null); // any new message supersedes an open approval (server enforces it too)
     const user = userTurn(message);
     setTurns((t) => [...t, user, emptyAssistant()]);
@@ -184,6 +196,7 @@ export function Chat({
         if (e.type === 'state' && e.phase === 'preview_invalidated') setLiveAction(null);
         patchLast((t) => applyEvent(t, e));
       }
+      settle(openAction, seen.some((e) => e.type === 'order-placed') ? 'approved' : 'superseded');
       if (ac.signal.aborted) {
         patchLast((t) => ({
           ...t,
@@ -263,10 +276,12 @@ export function Chat({
         turn,
       ]);
       absorb(r.events);
+      settle(actionId, decision === 'approve' ? 'approved' : 'declined');
       setStatus(decision === 'approve' ? 'Approved.' : 'Declined.');
     } catch (err) {
       if (err instanceof ApiError && err.code === 'NO_PENDING_ACTION') {
         setExpired((s) => new Set(s).add(actionId));
+        settle(actionId, 'expired');
         setLiveAction(null);
       } else {
         setTurns((t) => [
@@ -410,8 +425,11 @@ export function Chat({
                 turn={t}
                 live={liveAction}
                 expired={expired}
+                outcomes={outcomes}
+                follow={stick}
                 deciding={deciding}
                 profile={profile}
+                limit={limit}
                 onDecide={(id, d) => void decide(id, d)}
                 onCartChanged={onCartChanged}
                 onRetry={
@@ -534,8 +552,8 @@ function EmptyState({ profile, onPick }: { profile: Profile; onPick: (s: string)
       </div>
       <h2>What would you like to eat?</h2>
       <p className="muted">
-        Genie searches live menus in {profile.city} and only suggests dishes that fit your profile.
-        Nothing is ordered until you confirm.
+        Genie searches the demo catalogue for {profile.city} and only suggests dishes that fit your
+        profile. Nothing is ordered until you confirm.
       </p>
       <div className="suggestions" role="list">
         {SUGGESTIONS.map((s) => (
@@ -580,8 +598,11 @@ function AssistantTurn({
   turn,
   live,
   expired,
+  outcomes,
+  follow,
   deciding,
   profile,
+  limit,
   onDecide,
   onCartChanged,
   onRetry,
@@ -589,8 +610,11 @@ function AssistantTurn({
   turn: Turn;
   live: string | null;
   expired: Set<string>;
+  outcomes: Map<string, Outcome>;
+  follow: { readonly current: boolean };
   deciding: string | null;
   profile: Profile;
+  limit: number | null;
   onDecide: (id: string, d: 'approve' | 'decline') => void;
   onCartChanged: () => Promise<void>;
   onRetry: (() => void) | null;
@@ -604,7 +628,13 @@ function AssistantTurn({
       <div className="msg-body">
         {turn.tools.length ? <Trace turn={turn} /> : null}
         {turn.dishes.length ? (
-          <DishGrid dishes={turn.dishes} onCartChanged={onCartChanged} />
+          <DishGrid
+            dishes={turn.dishes}
+            budget={profile.default_budget_inr ?? null}
+            limit={limit}
+            allergens={profile.allergens}
+            onCartChanged={onCartChanged}
+          />
         ) : null}
         {waiting ? (
           <p className="typing" aria-label="Genie is thinking">
@@ -620,6 +650,8 @@ function AssistantTurn({
             card={turn.action}
             active={live === turn.action.action_id && !expired.has(turn.action.action_id)}
             expired={expired.has(turn.action.action_id)}
+            outcome={outcomes.get(turn.action.action_id) ?? null}
+            follow={follow}
             busy={deciding === turn.action.action_id}
             disabled={deciding !== null}
             profile={profile}
@@ -743,20 +775,42 @@ function Trace({ turn }: { turn: Turn }) {
 
 function DishGrid({
   dishes,
+  budget,
+  limit,
+  allergens,
   onCartChanged,
 }: {
   dishes: DishCard[];
+  /** Profile default budget per order (server value): a soft preference. */
+  budget: number | null;
+  /** Hard spending limit stated in this conversation (server state), if any. */
+  limit: number | null;
+  allergens: string[];
   onCartChanged: () => Promise<void>;
 }) {
   const [showAll, setShowAll] = useState(false);
-  const shown = showAll ? dishes : dishes.slice(0, 4);
+  const ordered = budgetFirst(dishes, budget);
+  const shown = showAll ? ordered : ordered.slice(0, 4);
   return (
     <div className="dishes">
       <div className="dish-grid">
         {shown.map((d) => (
-          <DishTile key={d.dish_id} dish={d} onCartChanged={onCartChanged} />
+          <DishTile
+            key={d.dish_id}
+            dish={d}
+            budget={budget}
+            limit={limit}
+            allergens={allergens}
+            onCartChanged={onCartChanged}
+          />
         ))}
       </div>
+      {budget !== null || limit !== null ? (
+        <p className="dish-note">
+          Budget labels compare one portion&rsquo;s price; delivery fee and taxes are added in the
+          order preview.
+        </p>
+      ) : null}
       {dishes.length > 4 ? (
         <button
           type="button"
@@ -771,7 +825,20 @@ function DishGrid({
   );
 }
 
-function DishTile({ dish, onCartChanged }: { dish: DishCard; onCartChanged: () => Promise<void> }) {
+function DishTile({
+  dish,
+  budget,
+  limit,
+  allergens,
+  onCartChanged,
+}: {
+  dish: DishCard;
+  budget: number | null;
+  limit: number | null;
+  allergens: string[];
+  onCartChanged: () => Promise<void>;
+}) {
+  const fit = budgetFit(dish.price_inr, budget, limit);
   const [state, setState] = useState<'idle' | 'busy' | 'added' | 'conflict'>('idle');
   const [error, setError] = useState<string | null>(null);
   const add = async (replace: boolean) => {
@@ -806,22 +873,33 @@ function DishTile({ dish, onCartChanged }: { dish: DishCard; onCartChanged: () =
           {dish.restaurant.name}
           {dish.restaurant.cuisine ? ` · ${dish.restaurant.cuisine}` : ''}
         </p>
-        <div className="dish-facts">
+        <div className="dish-price-row">
           <strong className="price">{inr(dish.price_inr)}</strong>
+          {fit ? <span className={`budget-fit budget-${fit.tone}`}>{fit.label}</span> : null}
+        </div>
+        <div className="dish-facts">
           {dish.rating !== null ? (
-            <span className="fact" title="Dish rating">
+            <span className="fact">
               <Icon name="star" size={13} /> {dish.rating.toFixed(1)}
+              <span className="sr-only"> out of 5 rating</span>
             </span>
           ) : null}
           {dish.eta_minutes !== null ? (
-            <span className="fact" title="Estimated delivery time">
+            <span className="fact">
               <Icon name="clock" size={13} /> ~{dish.eta_minutes} min
+              <span className="sr-only"> estimated delivery</span>
             </span>
           ) : null}
           <Spice level={dish.spice_level} />
         </div>
         <p className="dish-allergens">
+          <span className="mini mini-ok">Fits your diet</span>
           {dish.jain_friendly ? <span className="mini">Jain-friendly</span> : null}
+          {allergens.length ? (
+            <span className="mini mini-ok">
+              No recorded {allergens.map((a) => allergenLabel(a).toLowerCase()).join(', ')}
+            </span>
+          ) : null}
           {dish.recorded_allergens.length ? (
             <span className="mini mini-warn">
               Contains (recorded): {dish.recorded_allergens.map(allergenLabel).join(', ')}
@@ -875,6 +953,8 @@ function ActionView({
   card,
   active,
   expired,
+  outcome,
+  follow,
   busy,
   disabled,
   profile,
@@ -883,17 +963,30 @@ function ActionView({
   card: ActionCard;
   active: boolean;
   expired: boolean;
+  outcome: Outcome | null;
+  follow: { readonly current: boolean };
   busy: boolean;
   disabled: boolean;
   profile: Profile;
   onDecide: (id: string, d: 'approve' | 'decline') => void;
 }) {
+  const ref = useRef<HTMLElement>(null);
+  // A new active card is brought fully into view, unless the user scrolled up to read.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !active || !follow.current) return;
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    el.scrollIntoView({
+      block: el.offsetHeight > window.innerHeight * 0.8 ? 'start' : 'nearest',
+      behavior: reduce ? 'auto' : 'smooth',
+    });
+    // Only when the card first appears active.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const reason = inactiveReason(card, expired ? 'expired' : outcome);
   const inactive = !active ? (
-    <p className="card-inactive">
-      <Icon name="clock" size={14} />{' '}
-      {expired
-        ? 'This request expired or was already handled. Press “Review order” for a fresh preview.'
-        : 'No longer active: it was answered, or the cart changed since. A new preview is needed.'}
+    <p className={`card-inactive ${reason.done ? 'is-done' : ''}`} role="note">
+      <Icon name={reason.done ? 'check' : 'clock'} size={14} /> {reason.text}
     </p>
   ) : null;
   const buttons = (approve: string, decline: string) =>
@@ -923,6 +1016,7 @@ function ActionView({
     const p = card.preview;
     return (
       <section
+        ref={ref}
         className={`card card-preview ${active ? '' : 'is-inactive'}`}
         aria-labelledby={`pv-${card.action_id}`}
       >
@@ -994,13 +1088,18 @@ function ActionView({
         : 'Over your default budget';
     return (
       <section
+        ref={ref}
         className={`card card-approval ${active ? '' : 'is-inactive'}`}
         aria-labelledby={`ap-${card.action_id}`}
       >
         <header className="card-head">
-          <Icon name="alert" />
+          <Icon name={outcome === 'approved' ? 'check' : 'alert'} />
           <h3 id={`ap-${card.action_id}`}>{title}</h3>
-          <span className="badge badge-amber">Extra approval</span>
+          {outcome === 'approved' ? (
+            <span className="badge">Approved</span>
+          ) : (
+            <span className="badge badge-amber">Extra approval needed</span>
+          )}
         </header>
         <p>
           {card.code === 'high_value_over_2000'
@@ -1021,7 +1120,7 @@ function ActionView({
   }
   if (card.kind === 'confirm') {
     return (
-      <section className={`card card-approval ${active ? '' : 'is-inactive'}`}>
+      <section ref={ref} className={`card card-approval ${active ? '' : 'is-inactive'}`}>
         <header className="card-head">
           <Icon name={card.confirm === 'cancel_order' ? 'x' : 'cart'} />
           <h3>{card.confirm === 'cancel_order' ? 'Cancel this order?' : 'Replace your cart?'}</h3>
@@ -1065,12 +1164,63 @@ function OrderPlacedCard({
         <span className="badge">Simulated</span>
       </header>
       <p>
-        <code>{order.order_id}</code> · {inr(order.total_inr)}
-        {order.eta_minutes !== null ? ` · arriving in about ${order.eta_minutes} min` : ''}
+        Order <OrderRef id={order.order_id} /> · {inr(order.total_inr)}
+        {order.eta_minutes !== null
+          ? ` · estimated ~${order.eta_minutes} min (simulated delivery runs faster)`
+          : ''}
       </p>
       <a className="btn btn-secondary btn-sm" href={href({ page: 'orders', id: order.order_id })}>
         <Icon name="pin" size={14} /> Track order
       </a>
     </section>
   );
+}
+
+type Outcome = 'approved' | 'declined' | 'expired' | 'invalidated' | 'superseded';
+
+/** Wording for an inactive card, from what this client observed (never guessed from text). */
+function inactiveReason(
+  card: ActionCard,
+  outcome: Outcome | null,
+): { text: string; done: boolean } {
+  const isOrder =
+    card.kind === 'preview' || (card.kind === 'restored' && card.pendingKind === 'final_order');
+  switch (outcome) {
+    case 'approved':
+      if (card.kind === 'approval')
+        return {
+          text: 'Approved on screen. This approved the amount only; the order still needs its final confirmation.',
+          done: true,
+        };
+      if (isOrder)
+        return { text: 'Confirmed on screen. The order was placed (simulated).', done: true };
+      return { text: 'Confirmed on screen.', done: true };
+    case 'declined':
+      return {
+        text: isOrder
+          ? 'Declined on screen. Nothing was ordered; your cart is unchanged.'
+          : 'Declined on screen. Nothing was changed.',
+        done: true,
+      };
+    case 'expired':
+      return {
+        text: 'This request expired or was already handled. Press “Review order” for a fresh preview.',
+        done: false,
+      };
+    case 'invalidated':
+      return {
+        text: 'No longer valid: your cart changed after this was shown. Press “Review order” for an updated preview.',
+        done: false,
+      };
+    case 'superseded':
+      return {
+        text: 'Closed because you replied in the chat. Press “Review order” to see it again.',
+        done: false,
+      };
+    case null:
+      return {
+        text: 'No longer active: it was answered, or the cart changed since. A new preview is needed.',
+        done: false,
+      };
+  }
 }
