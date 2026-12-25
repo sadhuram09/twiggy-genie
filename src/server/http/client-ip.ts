@@ -87,46 +87,22 @@ export function classifyAddress(raw: string | undefined): AddressClass {
 }
 
 /**
- * Where the rate-limit key comes from on this request and how the proxy headers relate to
- * each other: classes and equalities only, never an address. Used to check on a real host
- * whether a client-supplied header survives the edge (send a documentation-range value and
- * see whether it comes back as `documentation`).
+ * Shape of the proxy headers on a request and where the rate-limit key came from, without any
+ * address (deployment diagnostics in the startup log).
  */
-export function clientIpReport(
+export function proxyHeaderShape(
   header: (name: string) => string | undefined,
-  socketAddress: string | undefined,
-  opts: ClientIpOptions,
+  socketAddress?: string,
+  opts?: ClientIpOptions,
 ) {
-  const sel = select(header, socketAddress, opts);
-  const cf = header('cf-connecting-ip')?.trim();
-  const tci = header('true-client-ip')?.trim();
-  const hops = xffHops(header);
-  const all = [cf, tci, header('x-real-ip')?.trim(), ...hops, socketAddress].filter(Boolean);
-  return {
-    trust_proxy: opts.trustProxy,
-    configured_header: opts.header ?? null,
-    selected: { source: sel.source, class: classifyAddress(sel.key) },
-    cf_connecting_ip: {
-      class: classifyAddress(cf),
-      equals_xff_first: cf !== undefined && cf === hops[0],
-      equals_xff_last: cf !== undefined && cf === hops.at(-1),
-      equals_selected: cf !== undefined && cf === sel.key,
-    },
-    true_client_ip: { class: classifyAddress(tci), equals_cf: tci !== undefined && tci === cf },
-    x_real_ip: { class: classifyAddress(header('x-real-ip')) },
-    x_forwarded_for: { hops: hops.length, classes: hops.map(classifyAddress) },
-    socket: { class: classifyAddress(socketAddress) },
-    distinct_addresses: new Set(all).size,
-  };
-}
-
-/** Shape of the proxy headers on a request, without any address (deployment diagnostics). */
-export function proxyHeaderShape(header: (name: string) => string | undefined) {
   const xff = header('x-forwarded-for');
-  return {
+  const shape = {
     xff_hops: xff ? xff.split(',').filter((h) => h.trim()).length : 0,
     cf_connecting_ip: header('cf-connecting-ip') !== undefined,
     true_client_ip: header('true-client-ip') !== undefined,
     x_real_ip: header('x-real-ip') !== undefined,
   };
+  if (!opts) return shape;
+  const sel = select(header, socketAddress, opts);
+  return { ...shape, key_source: sel.source, key_class: classifyAddress(sel.key) };
 }

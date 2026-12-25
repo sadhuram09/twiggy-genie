@@ -53,7 +53,7 @@ Don't set `NODE_ENV=production` as an environment variable. The build would then
 | `PUBLIC_URL` | Not needed on Render: it defaults to `RENDER_EXTERNAL_URL`, the service's real HTTPS origin. Set it only for a custom domain. |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | **Secret.** Free-tier Gemini API key. Without it Genie reports "not configured"; MCP and the shop still work. |
 | `GENIE_MODEL` / `GENIE_FALLBACK_MODEL` | `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` (M4.1 findings) |
-| `TRUST_PROXY` | `true`. Rate limits key on the client address. `CLIENT_IP_HEADER` (for example `cf-connecting-ip`) is set only after the `proxy headers` startup log line shows that the edge header is present **and** the spoof probe below shows that the edge overwrites a client-sent value. |
+| `TRUST_PROXY` | `true`. Rate limits key on the client address. `CLIENT_IP_HEADER` (for example `cf-connecting-ip`) is set only after the `proxy headers` startup log line shows that the edge header is present **and** the edge refuses or overwrites a client-sent value (verified; see below). |
 | `AUTH_HASH_CONCURRENCY` | `1`, for the 512 MB instance |
 | `ACCOUNTS_PER_DAY` | Default 5000: new accounts per day in total, across eval tokens and registrations. Bounds storage abuse. |
 | `LOG_LEVEL`, `COREPACK_ENABLE_DOWNLOAD_PROMPT` | `info`, `0` |
@@ -92,19 +92,18 @@ Optional: `MCP_ALLOWED_ORIGINS`, `MCP_TIMEOUT_MS`, and the `GENIE_*` limits in `
 
 An always-on Render Starter instance with a paid database would remove cold starts (about $7 + $6 per month at R02 prices). It is **not** purchased and needs explicit owner approval.
 
-## Client-IP spoof probe (no addresses shown)
+## Client address for rate limits (verified 2026-12-25)
 
-`GET /api/diag/client-ip` reports, for the calling request only, the **class** of each proxy-header value (documentation, private, shared, public, and so on), equalities between them, and which source keys the rate limits. It never returns an address.
+Production probe (commit 6710171, temporary endpoint since removed; classes only, no addresses):
+- **Plain request.** `X-Forwarded-For` has 3 hops: client (public), edge (public), then a Render-internal proxy (private). `CF-Connecting-IP` and `True-Client-IP` both equal the client hop.
+- **Without `CLIENT_IP_HEADER`, rate limits were keyed on the rightmost hop.** That is a private Render proxy, so per-IP limits behaved as shared limits.
+- **A client-sent `CF-Connecting-IP`** (any value) is rejected by Cloudflare at the edge with HTTP 403 (error 1000). It never reaches the app, so the header cannot be spoofed through the public URL.
+- **A client-sent `True-Client-IP`** was overwritten with the real client address.
+- **A client-sent `X-Real-IP`** was stripped.
+- **A client-sent `X-Forwarded-For`** was kept and appended to, so its left part is spoofable. The app never uses the left part.
 
-To check whether the edge overwrites a client-sent header, send a value from a documentation range (RFC 5737, never routable):
+**Decision:** set `CLIENT_IP_HEADER=cf-connecting-ip` (with `TRUST_PROXY=true`). If the header is missing, the app falls back to the rightmost hop, a shared but unspoofable key. The global limits stay as backstops: eval tokens per minute, accounts per day, and the per-user and per-token limits.
 
-```bash
-curl -s https://<host>/api/diag/client-ip -H 'CF-Connecting-IP: 203.0.113.7'
-```
-
-Reading the result:
-- **`cf_connecting_ip.class` is `public`:** the edge replaced the value, so the header is safe to key on.
-- **`cf_connecting_ip.class` is `documentation`:** the value survived, so the header is spoofable. Do not set `CLIENT_IP_HEADER`.
+**Verification after setting it:** the first `proxy headers` log lines after startup should show `key_source: "header"` and `key_class: "public"`. They contain counts and classes only, never addresses.
 
 `/healthz` reports the deployed commit (short `RENDER_GIT_COMMIT`).
-

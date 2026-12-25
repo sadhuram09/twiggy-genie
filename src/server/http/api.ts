@@ -7,7 +7,7 @@ import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
 
 import type { ClientIpOptions } from './client-ip.js';
-import { clientIpReport, pickClientIp } from './client-ip.js';
+import { pickClientIp } from './client-ip.js';
 import type { RateLimiter, RateLimits } from '../auth/rate-limit.js';
 import type { AuthContext, AuthService } from '../auth/service.js';
 import { EvalTokenSchema, LoginSchema, RegisterSchema } from '../auth/service.js';
@@ -224,22 +224,6 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
   };
 
   // ─── Public ───────────────────────────────────────────────────────────────────────────
-
-  /**
-   * Deployment diagnostic: how the rate-limit key is derived for THIS request (address
-   * classes and equalities only, never an address). Lets the operator check, with a
-   * documentation-range probe value, whether the edge overwrites client-supplied headers.
-   */
-  api.get('/diag/client-ip', (c) => {
-    let socket: string | undefined;
-    try {
-      socket = getConnInfo(c).remote.address;
-    } catch {
-      socket = undefined;
-    }
-    c.header('Cache-Control', 'no-store');
-    return c.json(clientIpReport((n) => c.req.header(n), socket, ipOpts));
-  });
 
   /** Official evaluation contract: {diet, allergens, city, budget} → {token}. */
   api.post('/eval/token', async (c) => {

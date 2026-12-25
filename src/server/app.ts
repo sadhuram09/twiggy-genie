@@ -1,8 +1,10 @@
+import { getConnInfo } from '@hono/node-server/conninfo';
 import { proxyHeaderShape } from './http/client-ip.js';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { serveStatic } from '@hono/node-server/serve-static';
+import type { Context } from 'hono';
 import { Hono } from 'hono';
 import { requestId } from 'hono/request-id';
 import { secureHeaders } from 'hono/secure-headers';
@@ -66,12 +68,24 @@ export function createApp({ logger, db, catalog, webDistDir, api, mcp, commit }:
   // Deployment diagnostics: the shape (never the values) of proxy headers on the first few
   // requests, so the client-address source for rate limits can be checked on a real host.
   let proxyShapesLeft = 5;
-  app.use('*', async (c, next) => {
+  app.use('*', async (c: Context, next) => {
     if (proxyShapesLeft > 0 && c.req.path !== '/healthz') {
       proxyShapesLeft -= 1;
+      let socket: string | undefined;
+      try {
+        socket = getConnInfo(c).remote.address;
+      } catch {
+        socket = undefined;
+      }
       logger.info(
         'proxy headers',
-        proxyHeaderShape((n) => c.req.header(n)),
+        proxyHeaderShape(
+          (n) => c.req.header(n),
+          socket,
+          api
+            ? { trustProxy: api.options.trustProxy, header: api.options.clientIpHeader ?? null }
+            : undefined,
+        ),
       );
     }
     await next();

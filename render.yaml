@@ -29,6 +29,9 @@ services:
         value: info
       - key: TRUST_PROXY
         value: 'true'
+      # Cloudflare sets this and refuses client-sent copies (verified 2026-12-25, docs/DEPLOYMENT.md).
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip
       - key: GENIE_MODEL
         value: gemini-3.5-flash-lite
       - key: GENIE_FALLBACK_MODEL

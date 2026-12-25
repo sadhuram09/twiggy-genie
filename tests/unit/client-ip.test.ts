@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import {
   classifyAddress,
-  clientIpReport,
   pickClientIp,
   proxyHeaderShape,
 } from '../../src/server/http/client-ip.js';
@@ -64,24 +63,24 @@ describe('classifyAddress', () => {
   ])('%s is %s', (ip, cls) => expect(classifyAddress(ip)).toBe(cls));
 });
 
-describe('clientIpReport (diagnostic, never addresses)', () => {
-  it('shows that a spoofed documentation-range value would be selected', () => {
+describe('proxyHeaderShape with key selection (startup log, never addresses)', () => {
+  it('reports the configured edge header as the key source and its class only', () => {
     const h = headers({
-      'cf-connecting-ip': '203.0.113.9',
-      'x-forwarded-for': '203.0.113.9, 8.8.8.8, 10.0.0.5',
+      'cf-connecting-ip': '8.8.8.8',
+      'x-forwarded-for': '8.8.8.8, 1.1.1.1, 10.0.0.5',
     });
-    const r = clientIpReport(h, '10.0.0.9', { trustProxy: true, header: 'cf-connecting-ip' });
-    expect(r.selected).toEqual({ source: 'header', class: 'documentation' });
-    expect(r.cf_connecting_ip).toMatchObject({ class: 'documentation', equals_xff_first: true });
-    expect(r.x_forwarded_for).toEqual({ hops: 3, classes: ['documentation', 'public', 'private'] });
-    expect(r.distinct_addresses).toBe(4);
-    expect(JSON.stringify(r)).not.toMatch(/\d+\.\d+\.\d+\.\d+|2001:db8/);
+    const shape = proxyHeaderShape(h, '127.0.0.1', {
+      trustProxy: true,
+      header: 'cf-connecting-ip',
+    });
+    expect(shape).toMatchObject({ xff_hops: 3, key_source: 'header', key_class: 'public' });
+    expect(JSON.stringify(shape)).not.toMatch(/\d+\.\d+\.\d+\.\d+/);
   });
-  it('reports the rightmost hop as the key without a configured header', () => {
-    const h = headers({ 'x-forwarded-for': '8.8.8.8, 10.0.0.5' });
-    expect(clientIpReport(h, '10.0.0.9', { trustProxy: true }).selected).toEqual({
-      source: 'xff-rightmost',
-      class: 'private',
+  it('without a header the rightmost hop (the host proxy) is the key', () => {
+    const h = headers({ 'x-forwarded-for': '8.8.8.8, 1.1.1.1, 10.0.0.5' });
+    expect(proxyHeaderShape(h, '127.0.0.1', { trustProxy: true })).toMatchObject({
+      key_source: 'xff-rightmost',
+      key_class: 'private',
     });
   });
 });
