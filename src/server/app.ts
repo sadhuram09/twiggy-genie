@@ -26,6 +26,8 @@ export interface AppDeps {
   api?: { services: ApiServices; options: ApiOptions } | null;
   /** Remote MCP endpoint (Streamable HTTP); mounted at /mcp when the API is available. */
   mcp?: Hono<{ Variables: { requestId: string } }> | null;
+  /** Deployed commit (short SHA) for /healthz; null when unknown (local runs). */
+  commit?: string | null;
 }
 
 type DatabaseCheck =
@@ -39,7 +41,7 @@ const API_PREFIXES = ['/api/', '/mcp', '/.well-known/'];
 const isApiPath = (p: string): boolean =>
   p === '/api' || API_PREFIXES.some((prefix) => p === prefix || p.startsWith(prefix));
 
-export function createApp({ logger, db, catalog, webDistDir, api, mcp }: AppDeps): Hono {
+export function createApp({ logger, db, catalog, webDistDir, api, mcp, commit }: AppDeps): Hono {
   const app = new Hono();
 
   app.use('*', requestId());
@@ -93,7 +95,11 @@ export function createApp({ logger, db, catalog, webDistDir, api, mcp }: AppDeps
   /** Liveness: the process is up and serving. Deliberately does not touch the database. */
   app.get('/healthz', (c) => {
     c.header('Cache-Control', 'no-store');
-    return c.json({ status: 'ok', uptime_s: Math.round(process.uptime()) });
+    return c.json({
+      status: 'ok',
+      uptime_s: Math.round(process.uptime()),
+      commit: commit ?? null,
+    });
   });
 
   /** Readiness: reports each dependency truthfully; 503 unless every check passes. */

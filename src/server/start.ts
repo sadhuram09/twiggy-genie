@@ -177,6 +177,7 @@ export function startServer(opts: StartOptions = {}): void {
     logger,
     db,
     catalog,
+    commit: config.RENDER_GIT_COMMIT?.slice(0, 7) ?? null,
     api: services
       ? {
           services: genie ? { ...services, genie } : services,

@@ -163,6 +163,49 @@ describe.skipIf(!testDatabaseUrl || !datasetAvailable)(
         );
       });
 
+      it('client-IP diagnostic reports classes only, and the configured header keys the limit', async () => {
+        const limits = { ...generousLimits(), evalTokenPerIp: new RateLimiter(1, 60_000) };
+        const { createApp } = await import('../../src/server/app.js');
+        const { createLogger } = await import('../../src/server/logger.js');
+        const app = createApp({
+          logger: createLogger('error', () => undefined),
+          db: h.db,
+          api: {
+            services: h.services,
+            options: {
+              limits,
+              publicOrigin: null,
+              trustProxy: true,
+              clientIpHeader: 'cf-connecting-ip',
+              secureCookies: false,
+            },
+          },
+        });
+        const diag = await app.request('http://localhost/api/diag/client-ip', {
+          headers: {
+            'cf-connecting-ip': '203.0.113.9',
+            'x-forwarded-for': '203.0.113.9, 10.0.0.1',
+          },
+        });
+        const text = await diag.text();
+        expect(diag.status).toBe(200);
+        expect(diag.headers.get('cache-control')).toBe('no-store');
+        expect(text).not.toMatch(/203\.0\.113|10\.0\.0/);
+        expect(JSON.parse(text)).toMatchObject({
+          selected: { source: 'header', class: 'documentation' },
+          x_forwarded_for: { hops: 2, classes: ['documentation', 'private'] },
+        });
+        const post = (ip: string) =>
+          app.request('http://localhost/api/eval/token', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'cf-connecting-ip': ip },
+            body: JSON.stringify(DEFAULT_EVAL),
+          });
+        expect((await post('198.51.100.1')).status).toBe(201);
+        expect((await post('198.51.100.1')).status).toBe(429);
+        expect((await post('198.51.100.2')).status).toBe(201);
+      });
+
       it('caps new accounts per day across eval tokens and registrations', async () => {
         const limits = {
           ...generousLimits(),

@@ -53,7 +53,7 @@ Don't set `NODE_ENV=production` as an environment variable. The build would then
 | `PUBLIC_URL` | Not needed on Render: it defaults to `RENDER_EXTERNAL_URL`, the service's real HTTPS origin. Set it only for a custom domain. |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | **Secret.** Free-tier Gemini API key. Without it Genie reports "not configured"; MCP and the shop still work. |
 | `GENIE_MODEL` / `GENIE_FALLBACK_MODEL` | `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` (M4.1 findings) |
-| `TRUST_PROXY` | `true`. Rate limits key on the client address. `CLIENT_IP_HEADER` (for example `cf-connecting-ip`) is set only after the `proxy headers` startup log line shows that the edge header is present. |
+| `TRUST_PROXY` | `true`. Rate limits key on the client address. `CLIENT_IP_HEADER` (for example `cf-connecting-ip`) is set only after the `proxy headers` startup log line shows that the edge header is present **and** the spoof probe below shows that the edge overwrites a client-sent value. |
 | `AUTH_HASH_CONCURRENCY` | `1`, for the 512 MB instance |
 | `ACCOUNTS_PER_DAY` | Default 5000: new accounts per day in total, across eval tokens and registrations. Bounds storage abuse. |
 | `LOG_LEVEL`, `COREPACK_ENABLE_DOWNLOAD_PROMPT` | `info`, `0` |
@@ -91,3 +91,20 @@ Optional: `MCP_ALLOWED_ORIGINS`, `MCP_TIMEOUT_MS`, and the `GENIE_*` limits in `
 ## Paid alternative (not authorised)
 
 An always-on Render Starter instance with a paid database would remove cold starts (about $7 + $6 per month at R02 prices). It is **not** purchased and needs explicit owner approval.
+
+## Client-IP spoof probe (no addresses shown)
+
+`GET /api/diag/client-ip` reports, for the calling request only, the **class** of each proxy-header value (documentation, private, shared, public, and so on), equalities between them, and which source keys the rate limits. It never returns an address.
+
+To check whether the edge overwrites a client-sent header, send a value from a documentation range (RFC 5737, never routable):
+
+```bash
+curl -s https://<host>/api/diag/client-ip -H 'CF-Connecting-IP: 203.0.113.7'
+```
+
+Reading the result:
+- **`cf_connecting_ip.class` is `public`:** the edge replaced the value, so the header is safe to key on.
+- **`cf_connecting_ip.class` is `documentation`:** the value survived, so the header is spoofable. Do not set `CLIENT_IP_HEADER`.
+
+`/healthz` reports the deployed commit (short `RENDER_GIT_COMMIT`).
+

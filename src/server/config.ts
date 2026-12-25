@@ -29,6 +29,11 @@ const EnvSchema = z
       .string()
       .regex(/^[a-z0-9-]{1,40}$/)
       .optional(),
+    /** Set by Render: the deployed commit, reported (short) by /healthz. */
+    RENDER_GIT_COMMIT: z
+      .string()
+      .regex(/^[0-9a-f]{7,40}$/)
+      .optional(),
     /** Set by Render for web services; the default for PUBLIC_URL. */
     RENDER_EXTERNAL_URL: z.url({ protocol: /^https$/ }).optional(),
     /** New accounts per day in total (eval tokens + registrations). */
