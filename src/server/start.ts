@@ -172,6 +172,10 @@ export function startServer(opts: StartOptions = {}): void {
             configured: resolved.ok,
             provider: resolved.ok ? resolved.value.provider : null,
             model: resolved.ok ? resolved.value.modelId : null,
+            models: resolved.ok
+              ? modelChain(resolved.value).map((m) => `${m.provider}:${m.modelId}`)
+              : [],
+            skipped: resolved.ok && 'skipped' in resolved ? (resolved.skipped ?? []) : [],
           },
         }
       : undefined;

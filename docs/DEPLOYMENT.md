@@ -1,6 +1,18 @@
 # Deployment Guide
 
-> **Status (M5.1, 2026-12-24): deployed and verified remotely.** The app is live at https://twiggy-genie-knj8.onrender.com (Render Free, Singapore) with Neon Free PostgreSQL 18 (Singapore). Uptime is **not guaranteed**: the free tiers sleep, have monthly quotas and offer no SLA (see below).
+> **Status (M7B, 2026-12-25): commit `b5520e5` deployed and verified remotely** (results below). The M7B hardening commit needs a manual deploy.
+>
+> **Earlier status (M5.1, 2026-12-24): deployed and verified remotely.** The app is live at https://twiggy-genie-knj8.onrender.com (Render Free, Singapore) with Neon Free PostgreSQL 18 (Singapore). Uptime is **not guaranteed**: the free tiers sleep, have monthly quotas and offer no SLA (see below).
+
+### M7B release verification (2026-12-25, production commit `b5520e5`)
+
+| Check | Result |
+|---|---|
+| `/healthz`, `/readyz` | 200. `commit: b5520e5`. Database ok, catalogue ready. |
+| `pnpm smoke:mcp` (legacy era) | pass, 23 steps |
+| `tests/e2e-live/production-m7.spec.ts`, manual path (no model) | Passed in 3.6 min on a fresh guest account (veg, peanut allergy). Steps: manual browse (≤ ₹300, sorted by price, no peanut) → add → *Review order* → on-screen confirm → live tracking until **Delivered**. Then the order-history pick with its reason ("You ordered this once before …"), the time-of-day slot matching the IST hour, and the settings toggle persisting across a reload, with suggestions then off. |
+| `tests/e2e-live/production-m7.spec.ts`, real model | Passed in 29.8 s. Hinglish request "300 ke andar paneer…" → dishes ≤ ₹300 → preview. "haan, lekin agar sasta ho tabhi" placed **nothing** (no orders via the API). Only the on-screen confirmation placed the order. |
+| Model chain | `GET /api/genie/status` reports `models` from the M7B hardening commit on. Before that, the chain shows only in the startup log line `genie model chain`. |
 
 ### Remote verification (2026-12-24, against the public HTTPS URL)
 
@@ -53,12 +65,33 @@ Don't set `NODE_ENV=production` as an environment variable. The build would then
 | `PUBLIC_URL` | Not needed on Render: it defaults to `RENDER_EXTERNAL_URL`, the service's real HTTPS origin. Set it only for a custom domain. |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | **Secret.** Free-tier Gemini API key. Without it Genie reports "not configured"; MCP and the shop still work. |
 | `GENIE_MODEL` / `GENIE_FALLBACK_MODEL` | `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` (M4.1 findings) |
+| `GROQ_API_KEY` | **Secret** (optional). Personal Groq key, free plan, no billing. |
+| `GENIE_FALLBACKS` | `groq:openai/gpt-oss-120b`: last-resort fallback after both Gemini models, verified in M7B (docs/M7_BONUS.md). An entry whose key is missing is skipped and listed in `GET /api/genie/status`. |
+| `MIGRATION_DATABASE_URL` | **Secret** (optional). Owner connection string for the build's `db:migrate` and `db:seed`. Set it only when `DATABASE_URL` uses the least-privilege role below. |
 | `TRUST_PROXY` | `true`. Rate limits key on the client address. `CLIENT_IP_HEADER` (for example `cf-connecting-ip`) is set only after the `proxy headers` startup log line shows that the edge header is present **and** the edge refuses or overwrites a client-sent value (verified; see below). |
 | `AUTH_HASH_CONCURRENCY` | `1`, for the 512 MB instance |
 | `ACCOUNTS_PER_DAY` | Default 5000: new accounts per day in total, across eval tokens and registrations. Bounds storage abuse. |
 | `LOG_LEVEL`, `COREPACK_ENABLE_DOWNLOAD_PROMPT` | `info`, `0` |
 
 Optional: `MCP_ALLOWED_ORIGINS`, `MCP_TIMEOUT_MS`, and the `GENIE_*` limits in `docs/DEVELOPMENT.md`.
+
+## Least-privilege runtime role (M7B, optional and recommended)
+
+The app connects as `neondb_owner` by default. That role owns every table and has CREATEROLE, CREATEDB and BYPASSRLS. The running server only reads and writes rows, so it can use a role that cannot change the schema:
+
+1. **Create the role with SQL, not in the Neon Console.** Console roles join `neon_superuser`. Run this from a terminal of your own; nothing is printed:
+   ```sh
+   APP_PASSWORD=$(openssl rand -base64 33 | tr -d '/+=' | cut -c1-40)
+   psql "$OWNER_URL" -v ON_ERROR_STOP=1 -v app_password="$APP_PASSWORD" -f scripts/db/app-role.sql
+   ```
+   Re-running the script is safe.
+2. **Update Render.** Set `MIGRATION_DATABASE_URL` to the current owner URL. Set `DATABASE_URL` to the same URL with user `twiggy_app` and the new password, keeping the host, database and `sslmode`.
+3. **Deploy and verify.** Run a manual deploy, then check `/readyz`, run `smoke:mcp`, and do one browser order.
+4. **Rollback.** Set `DATABASE_URL` back to the owner URL.
+
+Verified locally (2026-12-25) with the production build running as `twiggy_app`:
+- `smoke:backend` 11/11, `smoke:mcp` 23/23 and `smoke:genie` 7/7, with no permission errors
+- `CREATE TABLE` and `DROP TABLE orders` are refused
 
 ## Owner steps (about 15 minutes, personal accounts only)
 

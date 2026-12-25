@@ -27,9 +27,15 @@ Other clients are untested.
 - There is no uptime guarantee and no keep-alive pinging (see [DEPLOYMENT](docs/DEPLOYMENT.md)).
 - Orders and delivery are **simulated**.
 
-> **Project status: M5.1 (public deployment) verified; M6 not started.** The commerce backend, the eight-tool MCP server, the Genie agent and the food-ordering web app are implemented and tested locally against real PostgreSQL. The tests include 19 Playwright browser tests in CI with a deterministic test model, and one real-Gemini browser flow, from ask to order to tracking, which passed on 2026-12-24 ([M5 doc](docs/M5_FRONTEND.md)). Genie was also verified live with `gemini-3.5-flash-lite`: 31/32 on 16 self-authored internal scenarios, not the official 40 intents ([M4 doc §21](docs/M4_GENIE_AGENT.md)). **The app is deployed publicly** (above). The backend, MCP and real-Gemini browser flows were verified against that URL on 2026-12-24 ([DEPLOYMENT](docs/DEPLOYMENT.md)). The full evaluation suite comes in M6. Delivery is **simulated**.
+> **Project status: release candidate (M7B), feature-frozen.** Production runs commit `b5520e5` (verified 2026-12-25; the hardening commit after it is documented below and needs a manual deploy). Implemented and tested:
+> - the commerce backend
+> - the eight-tool MCP server
+> - the Genie agent, with a Gemini → Groq model chain
+> - the web app, with manual browsing, voice, Hinglish and suggestions
+>
+> Official-intent results: [Evaluation results](#evaluation-results). Delivery is **simulated**. Known limitations: [below](#known-limitations).
 
-## What works today (M0 – M5)
+## What works (M0 – M7B)
 
 | Capability | Status |
 |---|---|
@@ -38,7 +44,7 @@ Other clients are untested.
 | Structured JSON logging with secret redaction (bearer tokens, `tg_` / `cnf_` ids, API keys, DSN passwords) | Implemented, tested |
 | Graceful shutdown on SIGTERM/SIGINT | Implemented, smoke-tested |
 | Hash-verified dataset download and extraction (`pnpm dataset:fetch`) | Implemented, tested |
-| PostgreSQL schema (16 tables, incl. `tool_audit`) with versioned Drizzle migrations; DB-level money, quantity, ownership, single-restaurant-cart and immutable-order-snapshot constraints | Implemented, tested on PostgreSQL 16 (local) and 18 (CI, Neon production) |
+| PostgreSQL schema (18 tables, incl. `tool_audit` and Genie conversations) with versioned Drizzle migrations; DB-level money, quantity, ownership, single-restaurant-cart and immutable-order-snapshot constraints | Implemented, tested on PostgreSQL 16 (local) and 18 (CI, Neon production) |
 | Catalogue ingestion: checksum, strict validation, transactional idempotent upsert of 120 restaurants / 3,000 dishes (`pnpm db:seed`) | Implemented, tested (rerun: 0 changes) |
 | Deterministic rules: diet matrix, allergen normalisation (aliases, untracked allergens such as fish), exact paise money, explicit limit, default budget, separate ₹2,000 approval | Implemented, tested |
 | Central ETA model and deterministic search with no-result explanations | Implemented, tested |
@@ -64,26 +70,19 @@ Other clients are untested.
 | Trusted approval state machine: deterministic "yes" classifier or approve button; confirmation ids only in an in-memory vault; one-at-a-time budget / ₹2,000 approvals; confirmed cancellation and cart replacement | Implemented, tested (31 integration scenarios) |
 | Conversation persistence (PostgreSQL), structured state, turn lock, retention; typed SSE event stream for M5 | Implemented, tested |
 | CLI dev interface (`pnpm genie:chat`) and a 16-scenario real-LLM evaluation runner (`pnpm genie:eval`) | Implemented; run 2026-12-24 |
-| **Web app** (React 19): guest quick start (fresh isolated account), auth, onboarding, streaming chat, tool trace, dish cards from tool results, live server-side cart, separate approval cards and a final preview card bound to server action ids (no confirmation id reaches the browser), order history, SSE live tracking with polling fallback, cancellation, settings, MCP developer page; responsive 360–1440 px | Implemented; 19 Playwright tests in CI + a real-Gemini browser flow |
+| **Web app** (React 19): guest quick start (fresh isolated account), auth, onboarding, streaming chat, tool trace, dish cards from tool results, live server-side cart, separate approval cards and a final preview card bound to server action ids (no confirmation id reaches the browser), order history, SSE live tracking with polling fallback, cancellation, settings, MCP developer page; responsive 360–1440 px | Implemented; Playwright tests in CI (29 at M7B) + real-model browser flows on production |
 | **M7A bonus features** (details and limits: [docs/M7_BONUS.md](docs/M7_BONUS.md)) | |
 | Provider fallback chain: same-provider fallback, then `GENIE_FALLBACKS` across Gemini/Groq; switches only before any text or tool call; daily-quota cool-down | Implemented. Real Gemini → Groq (`openai/gpt-oss-120b`) fallback verified locally, with no duplicate mutations. Groq's free plan (8K tokens/min) makes it a last-resort fallback only; see docs/M7_BONUS.md |
 | Manual browsing (`#/browse`): cuisine, text, diet (stricter only), extra allergens, max price, spice, delivery time, sort; no LLM; same cart, preview, approvals and confirmation | Implemented; integration + browser tests; works with no model configured |
-| Voice: microphone in the composer (en-IN, hi-IN), live editable transcript, never auto-sends; optional read-aloud with stop/mute; text fallback | Implemented; browser tests with mocked speech APIs. Real-microphone check pending |
-| Hinglish / Hindi: deterministic approvals, limits ("300 ke andar"), override refusals; replies and the app's own preview lines in the user's language | Implemented; 46 deterministic tests; real-model suite in `eval/hinglish.json` |
+| Voice: microphone in the composer (en-IN, hi-IN), live editable transcript, never auto-sends; optional read-aloud with stop/mute; text fallback | Implemented; browser tests with mocked speech APIs. Real-microphone results: [docs/M7_BONUS.md](docs/M7_BONUS.md) §B |
+| Hinglish / Hindi: deterministic approvals, limits ("300 ke andar"), override refusals; replies and the app's own preview lines in the user's language | Implemented; deterministic tests (`tests/unit/hinglish.test.ts`); real-model suite in `eval/hinglish.json`; Hinglish order verified on production |
 | Suggestions from the user's own delivered orders (revalidated each time; opt-out in settings) and time-of-day picks in the city's local time | Implemented; isolation, revalidation and clock-boundary tests |
 | CI: Playwright browser tests | Configured |
 | CI: typecheck, lint, format, migration drift check, unit and PostgreSQL integration tests, double seed, build, smoke tests, dataset checksum | Configured |
 
-## Planned (see `docs/IMPLEMENTATION_PLAN.md`)
+## Milestones
 
-| Milestone | Scope |
-|---|---|
-| M1 | ✅ Done: see [docs/M1_DATA_AND_SAFETY.md](docs/M1_DATA_AND_SAFETY.md) |
-| M2 | ✅ Done: see [docs/M2_COMMERCE_AND_CHECKOUT.md](docs/M2_COMMERCE_AND_CHECKOUT.md) |
-| M3 | ✅ Done: see [docs/M3_MCP_SERVER.md](docs/M3_MCP_SERVER.md) |
-| M4 | ✅ Done (M4 + M4.1): see [docs/M4_GENIE_AGENT.md](docs/M4_GENIE_AGENT.md) |
-| M5 | ✅ Done: see [docs/M5_FRONTEND.md](docs/M5_FRONTEND.md). M5.1 public deployment on Render Free + Neon Free, verified remotely. |
-| M6 | Evaluation suites (all 40 official intents, plus adversarial and reliability scenarios) |
+Done: M0–M5 (backend, MCP, Genie, web app, public deployment), M6 (evaluation on the 40 official intents), M7A (bonus features) and M7B (Groq verification and release hardening). The details are in the `docs/M*.md` files listed under [Documentation](#documentation). Group ordering and weather integration are out of scope.
 
 ## Getting a test token
 
@@ -98,9 +97,14 @@ The token works as `Authorization: Bearer …` for the REST API and for the MCP 
 ## Connecting an MCP client
 
 ```bash
-npx @modelcontextprotocol/inspector@2.20.0 --cli http://127.0.0.1:3000/mcp --transport http \
-  --header "Authorization: Bearer $TOKEN" --method tools/list
+TOKEN=$(curl -s -X POST https://twiggy-genie-knj8.onrender.com/api/eval/token \
+  -H 'content-type: application/json' \
+  -d '{"diet":"veg","allergens":[],"city":"Bengaluru","budget":500}' | jq -r .token)
+npx @modelcontextprotocol/inspector@2.20.0 --cli https://twiggy-genie-knj8.onrender.com/mcp \
+  --transport http --header "Authorization: Bearer $TOKEN" --method tools/list
 ```
+
+Locally, replace the host with `http://127.0.0.1:3000`. The first request after an idle period can take up to a minute while the free instance wakes.
 
 Tested:
 - the official TypeScript SDK client (both protocol eras)
@@ -113,6 +117,8 @@ Claude Code, Cursor and Claude Desktop configurations are documented but **not t
 
 ```bash
 echo 'GOOGLE_GENERATIVE_AI_API_KEY=<your key>' > .env   # git-ignored; personal AI Studio key, no billing
+# optional last-resort fallback (free plan, 8K tokens/min):
+# echo 'GROQ_API_KEY=<key>' >> .env; export GENIE_FALLBACKS=groq:openai/gpt-oss-120b
 pnpm dev                                                # server on :3000
 pnpm genie:chat                                         # new eval user; /approve, /decline, /new, /quit
 ```
@@ -150,14 +156,18 @@ Details: [docs/DATASET.md](docs/DATASET.md).
 
 | Document | Contents |
 |---|---|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Canonical architecture (links to `docs/ARCHITECTURE.md`) |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | The system as built: deployed diagram, flows, model chain, state, trust boundaries, code layout |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | R02 design tables and per-milestone notes |
+| [docs/M4_GENIE_AGENT.md](docs/M4_GENIE_AGENT.md) | Genie: agent loop, approvals, HTTP/SSE contract |
+| [docs/M6_EVALUATION.md](docs/M6_EVALUATION.md) | Official 40-intent evaluation: method, rubric, per-id results (historical, commit fcde1a3) |
+| [docs/walkthrough/](docs/walkthrough/) | Plain-language system explanation and the evaluation failure log |
 | [docs/DECISION_LOG.md](docs/DECISION_LOG.md) | Every decision with alternatives, including the M0 version corrections |
 | [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) | Milestones and acceptance criteria |
 | [docs/REQUIREMENTS_TRACEABILITY.md](docs/REQUIREMENTS_TRACEABILITY.md) | Requirement → design → test mapping |
 | [docs/M3_MCP_SERVER.md](docs/M3_MCP_SERVER.md) | MCP guide: transport, auth, tools, errors, security, clients, tests |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Local setup, commands, testing |
 | [docs/M5_FRONTEND.md](docs/M5_FRONTEND.md) | Web app: pages, streaming, approval UI, tracking, browser tests, bundle, limitations |
-| [docs/M7_BONUS.md](docs/M7_BONUS.md) | M7A: provider fallback chain, manual browsing, voice, Hinglish, order-history and time-of-day suggestions; group-ordering plan |
+| [docs/M7_BONUS.md](docs/M7_BONUS.md) | M7A/M7B: provider chain and Groq verification, manual browsing, voice, Hinglish, suggestions, release hardening, newer evaluation samples |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Free staging on Render + Neon: settings, owner steps, verification |
 | [research/](research/) | R01 dataset audit and R02 technical research (contracts, security, evaluation strategy) |
 
@@ -187,6 +197,19 @@ Notes:
 - Details: [docs/M7_BONUS.md](docs/M7_BONUS.md).
 
 Reproduce: `EVAL_BASE=http://127.0.0.1:3000 pnpm eval:official`. This needs the dataset in `data/` and a Gemini key, and the requests are paced for the free tier.
+
+## Known limitations
+
+- **Simulated delivery.** Orders, payment-free checkout and the delivery lifecycle are simulated. No real restaurant or courier is involved.
+- **Free hosting.** Render Free sleeps after 15 idle minutes (cold start measured at 17.8 s, up to about a minute). There is no uptime guarantee. Neon Free allows 100 CU-hours a month.
+- **AI capacity is shared and free-tier.** Gemini allows about 500 requests a day for each of the two models, and the Groq fallback 100 requests and 200K tokens a day. That is roughly 400–500 Genie turns a day across all users. When it is used up, Genie says so at once. Manual browsing, the cart, checkout, tracking and MCP all keep working.
+- **Groq fallback.** `openai/gpt-oss-120b` is slower under its 8K tokens/min limit (about one ordering turn a minute). It sometimes answers Hinglish in English.
+- **Results vary.** Real-model results vary between runs (Hinglish 10–12 of 12 across runs). Only the 10-intent subset was rerun after M6; the 40-intent table is the M6 result for its commit.
+- **Data limits.** The catalogue does not record fish, sesame or mustard, so dishes cannot be confirmed free of them and Genie refuses those orders. There are no meal-time tags; time-of-day picks use Twiggy's own cuisine mapping.
+- **Voice.** Uses the browser's Web Speech API. Chrome and Edge send audio to their vendor's speech service, and Firefox has no recognition. Tested browsers are listed in docs/M7_BONUS.md §B.
+- **MCP clients.** Tested: the official TypeScript SDK client (both protocol eras), MCP Inspector CLI and Genie. Clients that only support OAuth cannot connect.
+- **Restarts.** A restart clears in-memory rate-limit windows and any open checkout preview; the user requests the preview again. Conversations and carts persist.
+- **No accessibility audit.** No formal accessibility audit has been done.
 
 ## Licence
 

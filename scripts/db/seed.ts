@@ -29,9 +29,10 @@ try {
     );
     process.exit(0);
   }
-  const url = process.env['DATABASE_URL'];
+  // The catalogue owner role seeds; the runtime role (DATABASE_URL) may only read and write rows.
+  const url = process.env['MIGRATION_DATABASE_URL'] || process.env['DATABASE_URL'];
   if (!url) {
-    console.error('DATABASE_URL is not set');
+    console.error('MIGRATION_DATABASE_URL or DATABASE_URL must be set');
     process.exit(2);
   }
   const status = await migrationStatus(url);

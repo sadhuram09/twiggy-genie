@@ -1,4 +1,5 @@
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { HttpError } from '../http/errors.js';
 
 /**
  * Password hashing with node:crypto scrypt (RFC 7914); no native dependency.
@@ -9,7 +10,8 @@ import { randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
  * Comparison is constant-time.
  *
  * At most `maxConcurrent` derivations run at once: each needs 128 MiB, and an unbounded burst
- * of logins could exhaust a small instance's memory. Excess calls wait their turn.
+ * of logins could exhaust a small instance's memory. Excess calls wait their turn, up to a
+ * bounded queue (M7B).
  */
 export const SCRYPT_PARAMS = { N: 2 ** 17, r: 8, p: 1, keyLen: 32, saltLen: 16 } as const;
 const MAX_N = 2 ** 17;
@@ -25,10 +27,33 @@ export function setHashConcurrency(n: number): void {
   maxConcurrent = n;
 }
 
+/**
+ * M7B: at most this many derivations wait for a slot. Beyond that a login or sign-up fails fast
+ * with a retryable 429 instead of queueing without bound (each waits ~0.3 s per derivation ahead).
+ */
+let maxWaiting = 16;
+
+/** For tests. */
+export function setHashQueueLimit(n: number): void {
+  if (!Number.isInteger(n) || n < 0) throw new RangeError('hash queue limit must be >= 0');
+  maxWaiting = n;
+}
+
 let running = 0;
 const waiting: (() => void)[] = [];
 async function gated<T>(work: () => Promise<T>): Promise<T> {
-  if (running >= maxConcurrent) await new Promise<void>((resolve) => waiting.push(resolve));
+  if (running >= maxConcurrent) {
+    if (waiting.length >= maxWaiting) {
+      throw new HttpError(
+        429,
+        'RATE_LIMITED',
+        'Sign-in is busy right now. Please try again in a few seconds.',
+        { retry_after_seconds: 5 },
+        true,
+      );
+    }
+    await new Promise<void>((resolve) => waiting.push(resolve));
+  }
   running++;
   try {
     return await work();

@@ -336,7 +336,7 @@ export function Browse({
 
       {!searched &&
       picks &&
-      (picks.history.suggestions.length > 0 || picks.time.dishes.length > 0) ? (
+      (picks.history.suggestions.length > 0 || picks.time.dishes.length > 0 || picks.time.note) ? (
         <div className="for-you">
           {picks.history.enabled && picks.history.suggestions.length > 0 ? (
             <section aria-labelledby="hist-h" className="pick-section">

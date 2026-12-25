@@ -52,6 +52,10 @@ export interface GenieStatus {
   configured: boolean;
   provider: string | null;
   model: string | null;
+  /** M7B: the whole model chain in order ("provider:model"), never keys. */
+  models?: string[];
+  /** Chain entries left out because their provider key is not set. */
+  skipped?: string[];
 }
 
 export interface ApiOptions {

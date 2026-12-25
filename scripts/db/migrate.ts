@@ -1,13 +1,14 @@
 /**
- * pnpm db:migrate            apply pending migrations to DATABASE_URL (forward only)
+ * pnpm db:migrate            apply pending migrations (forward only) to MIGRATION_DATABASE_URL,
+ *                            or DATABASE_URL when unset (the runtime may use a role without DDL)
  * pnpm db:status             report applied/pending migrations; exit 1 if any are pending
  */
 import { describeDbError } from '../../src/server/db/errors.js';
 import { migrationStatus, runMigrations } from '../../src/server/db/migrate.js';
 
-const url = process.env['DATABASE_URL'];
+const url = process.env['MIGRATION_DATABASE_URL'] || process.env['DATABASE_URL'];
 if (!url) {
-  console.error('DATABASE_URL is not set');
+  console.error('MIGRATION_DATABASE_URL or DATABASE_URL must be set');
   process.exit(2);
 }
 const statusOnly = process.argv.includes('--status');

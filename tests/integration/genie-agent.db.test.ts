@@ -755,6 +755,40 @@ describe('failures and limits', () => {
   });
 });
 
+describe('interrupted turns (M7B release hardening)', () => {
+  it('a client disconnect after a cart change keeps it once, orders nothing and frees the conversation', async () => {
+    const { uid, conv } = await user();
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1, mode: 'set' } }] },
+      { hang: true },
+    );
+    const ac = new AbortController();
+    const events: GenieEvent[] = [];
+    await g.agent.sendMessage(
+      uid,
+      conv,
+      'test bowl please',
+      (e) => {
+        events.push(e);
+        if (e.type === 'tool-completed') setTimeout(() => ac.abort(), 20); // the browser goes away
+      },
+      ac.signal,
+    );
+    expect(of(events, 'tool-completed')).toHaveLength(1);
+    expect(of(events, 'done')).toHaveLength(1);
+    const cart = await h.services.carts.view(uid);
+    expect(cart.lines.map((l) => [l.dish_id, l.quantity])).toEqual([[CHEAP, 1]]);
+    expect(await orders(uid)).toHaveLength(0);
+
+    // Not left locked; the next turn works and nothing was repeated.
+    llm.script({ text: 'Your cart has the test bowl.' });
+    const next = await turn(uid, conv, 'what is in my cart?');
+    expect(of(next, 'error')).toHaveLength(0);
+    expect(of(next, 'done')).toHaveLength(1);
+    expect((await h.services.carts.view(uid)).lines).toHaveLength(1);
+  });
+});
+
 describe('HTTP API and streaming contract', () => {
   it('streams typed events over SSE and restores the conversation afterwards', async () => {
     const { token } = await user();

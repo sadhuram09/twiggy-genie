@@ -1,6 +1,6 @@
 # Twiggy Genie: Architecture
 
-**Status:** R02 design, conditionally approved.
+**Status:** implemented through M7B. This document keeps the R02 design tables and per-milestone notes. For the system as built, start with the root [ARCHITECTURE.md](../ARCHITECTURE.md). Where a table below differs from the code, the milestone documents (`docs/M1_…` to `docs/M7_BONUS.md`) and `src/server/db/schema.ts` are authoritative.
 
 **Implemented so far:**
 - **M0:** Hono service skeleton (`/healthz`, truthful `/readyz`), static SPA serving, structured logging with redaction, graceful shutdown, hash-verified dataset fetch, and CI.
@@ -8,7 +8,13 @@
 
 - **M2:** authentication (scrypt, hashed bearer tokens, session cookie with CSRF checks), `POST /api/eval/token`, profile and addresses, the cart service, preview with persisted approval challenges, single-use confirmations, the 18-step placement transaction, the persisted lifecycle and cancellation, and the REST API. Details, diagrams and deviations are in **[M2_COMMERCE_AND_CHECKOUT.md](M2_COMMERCE_AND_CHECKOUT.md)**.
 
-Everything else below is **planned** (MCP M3, Genie M4, UI M5, evaluation M6). Version corrections are in `docs/DECISION_LOG.md` D30–D37; M1 decisions are D38–D47; M2 decisions are D48–D63.
+- **M3:** the authenticated MCP server (8 tools): `docs/M3_MCP_SERVER.md`.
+- **M4:** the Genie agent: `docs/M4_GENIE_AGENT.md`.
+- **M5:** the web app: `docs/M5_FRONTEND.md`.
+- **M6:** evaluation: `docs/M6_EVALUATION.md`.
+- **M7A/M7B:** model fallback chain (Gemini → Groq), manual browsing, voice, Hinglish, suggestions, and release hardening: `docs/M7_BONUS.md`.
+
+The sections below are the R02 design, kept for reference. Production uses Neon PostgreSQL rather than Render Postgres, and Gemini with a Groq fallback rather than the Anthropic API. Version corrections are in `docs/DECISION_LOG.md` D30–D37; M1 decisions are D38–D47; M2 decisions are D48–D63.
 
 > **Schema note (M1):** the ER table in §3 is the R02 design. The implemented schema (`src/server/db/schema.ts`) differs in documented ways:
 > - Confirmation and token hashes are `token_hash`.
@@ -42,7 +48,7 @@ Everything else below is **planned** (MCP M3, Genie M4, UI M5, evaluation M6). V
 | Tests | vitest 5.1.2 (now); Playwright 1.66.1, @modelcontextprotocol/client 2.6.0, Inspector 2.20.0 (planned) |
 | Hosting | Render web service Starter + Render Postgres Basic (fallbacks: Railway Hobby, Neon Free) |
 
-## 2. System context
+## 2. System context (R02 design; the deployed system is drawn in the root ARCHITECTURE.md)
 
 ```mermaid
 flowchart LR
@@ -241,7 +247,7 @@ flowchart TB
 
 **The LLM is untrusted.** It runs on our server, but its outputs are treated exactly like an external client's.
 
-## 9. Repository layout (planned; M0 creates only what it uses)
+## 9. Repository layout (R02 plan; the actual layout is in the root ARCHITECTURE.md)
 
 ```
 /                     package.json (single pnpm package), .node-version, .env.example, render.yaml

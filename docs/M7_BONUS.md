@@ -127,7 +127,13 @@ Integration test: *with no language model at all, manual cart + Review order + c
 
 **Tests.** Five browser tests use a scripted `SpeechRecognition` and `speechSynthesis`. They cover: dictation without auto-send, the language choice, read-aloud only when turned on, denied permission, and an unsupported browser.
 
-**Not yet done.** No real microphone test has been run. That needs a person.
+**Browsers actually tested**
+
+| Browser | How | Result |
+|---|---|---|
+| Chromium (Playwright, desktop) | Scripted `SpeechRecognition` and `speechSynthesis` (5 browser tests) | Pass |
+| Chrome with a real microphone | Manual test with the owner, M7B | **Pending**: results are recorded here once done |
+| Edge, Safari/iOS, Firefox, Android Chrome | Not tested | Unverified. Firefox is expected to show the disabled microphone with its explanation. |
 
 ## C. Hinglish and Indian English
 
@@ -228,13 +234,38 @@ Dishes that no longer fit are left out and counted ("2 earlier dishes no longer 
 | Typecheck, lint, format, migration drift, build | pass |
 | Secret scan and restricted-content scans | 0 findings |
 
-**M7B rerun on the final code:**
-- unit 386, integration 210, browser 29 passed (3 screenshot tests skipped)
-- lint, types, format, migration drift and all three scans clean
-- `src/server/mcp` unchanged
-- Gemini real-model: Hinglish r5 12/12; official subset 9/10, with case 5 passing on a rerun after two Gemini 503s in the middle of a turn, where switching models is correctly not allowed
+**M7B reruns:**
+- Groq commit b5520e5: unit 386, integration 210, browser 29.
+- Release-hardening commit: unit 387, integration 211 (including the new interrupted-turn test), browser 29 passed (3 screenshot tests skipped).
+- Lint, types, format, migration drift and all three scans clean; `src/server/mcp` unchanged.
+- Gemini real-model: Hinglish r5 12/12; official subset 9/10, with case 5 passing on a rerun after two Gemini 503s in the middle of a turn, where switching models is correctly not allowed.
+- Production (`b5520e5`): MCP smoke 23/23 and both live browser tests passed (see DEPLOYMENT.md).
 
-## G. Group ordering: plan only (not implemented)
+## M7B release hardening (2026-12-25)
+
+Each item on the release checklist was reviewed against the code and production. Changes were made only where there was a real issue.
+
+| Area | Finding | Action |
+|---|---|---|
+| Evaluation and guest account retention | Expired tokens and conversations older than 30 days are purged. Users are never deleted. New accounts are capped at 5,000 a day globally, plus per-IP limits. Production holds 71 users and 24 orders, and uses 10.3 MB of the 512 MB database. Evaluation tokens last 60 days, so no evaluation user could be purged before 2027-01-31. | No change: storage is not at risk in the evaluation window. Documented. |
+| Production database permissions | The runtime connects as `neondb_owner`, which owns every table and has CREATEROLE, CREATEDB and BYPASSRLS. The runtime needs only row reads and writes. | Added `scripts/db/app-role.sql` (a least-privilege `twiggy_app` role) and `MIGRATION_DATABASE_URL` for build-time migrations and the seed. Backward compatible. Verified locally: all three smoke tests pass under the role, and DDL is refused. Switching production is an owner step (DEPLOYMENT.md). |
+| Rate limiting and provider exhaustion | Per-user and per-IP limits exist. Every model is free-tier, so the combined capacity is roughly 400–500 Genie turns a day across all users. When it runs out, Genie answers at once and points to manual browsing; MCP and REST are unaffected. | No new limits, since tighter global caps would also throttle evaluators. Documented as a known limitation. |
+| Authentication resource consumption | scrypt (128 MiB) runs one derivation at a time on the 512 MB instance, but the waiting queue had no bound. | The queue is now bounded at 16. Beyond that, sign-in fails fast with a retryable 429. Unit test added. |
+| Temporary and diagnostic endpoints | The diagnostic endpoint was removed in 5e24170. The `proxy headers` startup log (first 5 requests, header classes only, never addresses) is the documented way to check `CLIENT_IP_HEADER`. | Kept the log. No endpoints to remove. |
+| Public source maps | Production served the web bundle's `.map` files. | The web build no longer emits source maps. Server-side `--enable-source-maps` stays: stack traces only, never served. |
+| Secrets and logging | The access log records paths only. Redaction is tested, and an existing test asserts that no passwords, tokens or confirmation ids reach the logs. Groq organisation ids are redacted (b5520e5). No key or organisation id appears in tracked files. | No change. |
+| Interrupted streams and cart mutations | Each cart change commits in its own transaction. A disconnect aborts the model, and the database turn lock is released in `finally`. | New integration test: a disconnect after `add_to_cart` keeps the change exactly once, places nothing, and the next turn works. |
+| Confirmation replay and ownership | Already covered: single-use and bound confirmations, owner checks, concurrent placements → one order, foreign and expired ids rejected. | No change. Tests pass. |
+| Concurrent approval requests | Already covered: two simultaneous approvals → one order, and the other gets "busy" or "no pending action". | No change. |
+| Conversation state after restarts | Conversations and carts persist. The confirmation vault lives in memory, so a preview shown before a restart must be requested again; it can never be placed by mistake (integration test). | Documented. |
+| Production cold starts | Render Free sleeps after 15 idle minutes; the measured cold start is 17.8 s. No keep-alive pinging, since it would exhaust Neon's CU-hours. | Documented, with the README MCP example noting the first-request delay. |
+| Availability through 2027-01-31 | One Render Free service (750 h a month) and Neon Free (100 CU-hours a month), both scaling to zero. `autoDeploy` is off. Three-model chain, so one retired model does not stop Genie. | The owner should check Neon CU-hour usage weekly (DEPLOYMENT.md step 6). No uptime guarantee. |
+
+`GET /api/genie/status` now also lists the full model chain and any skipped entries (model ids only), so the chain can be checked without server logs.
+
+The browse page now also shows the time-of-day note when no picks are available; before, the whole "For you" block was hidden. This was a bug fix.
+
+## G. Group ordering: plan only (not implemented; out of scope for this release by owner decision, M7B)
 
 **Feasibility.** This is feasible as a contained feature, at an estimated 6–9 hours including tests. It touches the cart, which is the most safety-critical area, so it waits for approval and is not built in this milestone.
 

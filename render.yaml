@@ -36,6 +36,9 @@ services:
         value: gemini-3.5-flash-lite
       - key: GENIE_FALLBACK_MODEL
         value: gemini-3.1-flash-lite
+      # M7B: last-resort cross-provider fallback (skipped while GROQ_API_KEY is unset).
+      - key: GENIE_FALLBACKS
+        value: groq:openai/gpt-oss-120b
       # 512 MB instance: one scrypt derivation (~128 MiB) at a time.
       - key: AUTH_HASH_CONCURRENCY
         value: '1'
@@ -44,4 +47,10 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: GOOGLE_GENERATIVE_AI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      # Optional: owner URL for build-time migrations when DATABASE_URL uses the least-privilege
+      # role from scripts/db/app-role.sql (docs/DEPLOYMENT.md). Unset: DATABASE_URL is used.
+      - key: MIGRATION_DATABASE_URL
         sync: false

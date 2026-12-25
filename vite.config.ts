@@ -9,7 +9,8 @@ export default defineConfig({
   build: {
     outDir: '../../dist/web',
     emptyOutDir: true,
-    sourcemap: true,
+    // M7B: no public source maps (the repository is public anyway; nothing to gain by serving them).
+    sourcemap: false,
   },
   server: {
     host: '127.0.0.1',
