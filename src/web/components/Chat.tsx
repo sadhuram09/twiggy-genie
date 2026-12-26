@@ -63,7 +63,13 @@ export function Chat({
   const [draft, setDraft] = useState('');
   const [status, setStatus] = useState('');
   const [voiceLang, setVoiceLang] = useState<VoiceLang>('en-IN');
-  const voice = useSpeechInput(setDraft);
+  /** True once dictation filled the draft; cleared when the draft is sent or emptied (V-001). */
+  const dictated = useRef(false);
+  const onDictated = useCallback((text: string) => {
+    dictated.current = true;
+    setDraft(text);
+  }, []);
+  const voice = useSpeechInput(onDictated);
   const tts = useSpeechOutput();
   const spoken = useRef(new Set<string>());
   const abortRef = useRef<AbortController | null>(null);
@@ -178,17 +184,21 @@ export function Chat({
     [onLimit],
   );
 
-  const send = async (text: string) => {
+  const send = async (text: string, as?: 'text' | 'voice') => {
     const message = text.trim();
     if (!message || busy) return;
     voice.stop(); // a transcript is only ever sent by the user's own Send
+    // Dictated text, even if edited afterwards, is sent as voice: it can never approve an
+    // action by itself; the on-screen button is still needed (server-enforced for this flag).
+    const input = as ?? (dictated.current ? 'voice' : 'text');
+    dictated.current = false;
     tts.cancel();
     setBusy(true);
     setDraft('');
     stick.current = true;
     const openAction = liveAction;
     setLiveAction(null); // any new message supersedes an open approval (server enforces it too)
-    const user = userTurn(message);
+    const user = userTurn(message, input);
     setTurns((t) => [...t, user, emptyAssistant()]);
     setStatus('Genie is working…');
     const ac = new AbortController();
@@ -198,7 +208,7 @@ export function Chat({
     let id: string | null = convId;
     try {
       id = await ensureConversation();
-      for await (const e of streamMessage(id, message, ac.signal)) {
+      for await (const e of streamMessage(id, message, ac.signal, input)) {
         started = true;
         seen.push(e);
         if (e.type === 'tool-started') setStatus(`${e.label}…`);
@@ -431,7 +441,7 @@ export function Chat({
         ) : loadError ? (
           <Notice tone="error">{loadError}</Notice>
         ) : turns.length === 0 ? (
-          <EmptyState profile={profile} onPick={(s) => void send(s)} />
+          <EmptyState profile={profile} onPick={(s) => void send(s, 'text')} />
         ) : (
           turns.map((t, i) =>
             t.role === 'user' ? (
@@ -443,7 +453,7 @@ export function Chat({
                     className="link small"
                     onClick={() => {
                       setTurns((list) => list.slice(0, -2));
-                      void send(t.text);
+                      void send(t.text, t.input ?? 'text');
                     }}
                   >
                     <Icon name="refresh" size={14} /> Retry
@@ -470,7 +480,7 @@ export function Chat({
                   t.errors.some((e) => RETRYABLE.has(e.code))
                     ? () => {
                         setTurns((list) => list.slice(0, -2));
-                        void send(lastUser.text);
+                        void send(lastUser.text, lastUser.input ?? 'text');
                       }
                     : null
                 }
@@ -554,7 +564,10 @@ export function Chat({
               : 'Ask for a dish, a budget, a cuisine…'
           }
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            if (!e.target.value.trim()) dictated.current = false;
+          }}
           onKeyDown={onKey}
           enterKeyHint="send"
           aria-describedby="voice-status"
@@ -919,7 +932,12 @@ export function DishGrid({
           />
         ))}
       </div>
-      {budget !== null || limit !== null ? (
+      {limit !== null ? (
+        <p className="dish-note">
+          Labels compare one portion&rsquo;s price with your {inr(limit)} limit for this order. The
+          order total (all quantities, delivery fee and taxes) must also stay within it.
+        </p>
+      ) : budget !== null ? (
         <p className="dish-note">
           Budget labels compare one portion&rsquo;s price; delivery fee and taxes are added in the
           order preview.

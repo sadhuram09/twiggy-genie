@@ -114,7 +114,12 @@ Integration test: *with no language model at all, manual cart + Review order + c
 - Read-aloud uses `speechSynthesis` and is off by default. The speaker toggle turns it on and off, and a Stop button appears while it speaks.
 
 **What voice cannot do.**
-- A voice transcript is ordinary chat text. It cannot confirm an order by itself: placing an order still needs the on-screen Confirm, or an exact typed "yes" that the deterministic classifier accepts.
+- A dictated message cannot approve anything.
+  - The composer marks any draft that dictation filled, even after edits, and sends it with `input: "voice"`.
+  - The server then never treats it as approval. For an open order preview, budget approval, cancellation or cart replacement, a spoken "yes" / "haan" / "हाँ" shows the same card again. It says the on-screen button is needed, and only that button carries the action out.
+  - Conditional, change and "no" replies work as they do when typed. An exact *typed* "yes" still confirms, as documented.
+- Before M7B V-001 this was not enforced: a dictated "yes place my order" placed the order during the owner's physical test (docs/walkthrough/EVAL_FAILURE_LOG.md F-013).
+- The voice mark is reported by the browser. It protects honest users from a misheard or casual spoken "yes". It is not a security boundary against a modified client, which could press the on-screen Confirm anyway.
 
 **Fallbacks.**
 - Without the Web Speech API (for example Firefox), the microphone is disabled and its label explains why. Typing works as before.
@@ -125,14 +130,16 @@ Integration test: *with no language model at all, manual cart + Review order + c
 - Twiggy's server never receives audio, only the text the user chooses to send.
 - Firefox has no speech recognition.
 
-**Tests.** Five browser tests use a scripted `SpeechRecognition` and `speechSynthesis`. They cover: dictation without auto-send, the language choice, read-aloud only when turned on, denied permission, and an unsupported browser.
+**Tests.** Seven browser tests use a scripted `SpeechRecognition` and `speechSynthesis`. The first five cover dictation without auto-send, the language choice, read-aloud only when turned on, denied permission, and an unsupported browser. The two added for V-001 cover:
+- dictating "yes place my order" and pressing Send places nothing, and the Confirm card stays live
+- cleared dictation followed by a typed "yes" confirms
 
 **Browsers actually tested**
 
 | Browser | How | Result |
 |---|---|---|
 | Chromium (Playwright, desktop) | Scripted `SpeechRecognition` and `speechSynthesis` (5 browser tests) | Pass |
-| Chrome with a real microphone | Manual test with the owner, M7B | **Pending**: results are recorded here once done |
+| Chrome with a real microphone (version and OS not reported) | Physical test by the owner on production commit `cccd78c`, 2026-12-26 | **Passed:** English recognition; Hindi recognition and understanding; Hinglish voice ordering; multi-turn ordering and quantity changes; conditional voice approval ("haan lekin teekha kam" placed nothing and produced a fresh preview); read-aloud; Stop speaking (stopped at once); an empty recording sent nothing; repeated recording; microphone permission denied and then recovered. **Failed:** a dictated "yes place my order" placed the order without the on-screen Confirm (V-001, fixed after `a9df115`; **physical retest pending** after deploy). |
 | Edge, Safari/iOS, Firefox, Android Chrome | Not tested | Unverified. Firefox is expected to show the disabled microphone with its explanation. |
 
 ## C. Hinglish and Indian English
@@ -245,6 +252,16 @@ Dishes that no longer fit are left out and counted ("2 earlier dishes no longer 
   - smoke tests: MCP 23/23, Genie 7/7, backend 11/11 (lifecycle to DELIVERED, cross-user isolation, replay)
   - both live browser tests passed
   - details in DEPLOYMENT.md
+
+**M7B physical-test fixes (V-001 to V-004, 2026-12-26, not yet deployed):**
+- Tests: unit 395, integration 223, browser 32 passed (3 screenshot tests skipped).
+- Local smoke tests: MCP 23/23, Genie 7/7, backend 11/11.
+- Lint, types, format, build, migration drift and scans are clean; `src/server/mcp` is unchanged.
+- Targeted real-model run (Gemini, local server, synthetic users): a script replays the reported conversation and a Hindi-then-English exchange.
+  - Sample 1: 14/14 checks. The over-limit note appeared at ₹368 over ₹300, and no dairy denial was made. A dictated "yes" placed nothing and re-showed the same preview; Confirm placed one order. The Hindi reply was in Hindi, and the English follow-up got English.
+  - Sample 2: 8 of 10 passed. A4 and A5 hit Gemini 3.5 Flash-Lite's daily request limit, so they are infrastructure results; A4 passed its checks only because the reply was the quota message, so it is not a behaviour pass.
+  - Further real-model runs, including the Hinglish suite, were stopped so that production's shared quota was not used up.
+  - These are two samples, not a rerun of the 40 official intents.
 
 ## M7B release hardening (2026-12-25)
 

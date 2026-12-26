@@ -2,6 +2,20 @@ import { expect, test } from '@playwright/test';
 
 import { cart, quickStart, send, settled } from './helpers.js';
 
+test('a limit stated in chat names the dish labels, not the default budget (V-004)', async ({
+  page,
+}) => {
+  await quickStart(page, { budget: 500 });
+  await send(page, 'Find paneer under 300');
+  await settled(page);
+  const labels = await page.locator('.dish .budget-fit').allTextContents();
+  expect(labels.length).toBeGreaterThan(0);
+  expect(labels.every((l) => l === 'Within your ₹300 limit')).toBe(true);
+  await expect(page.locator('.dish-note').last()).toContainText(
+    'one portion’s price with your ₹300 limit for this order',
+  );
+});
+
 test('dish cards label the default budget and list dishes within it first', async ({ page }) => {
   await quickStart(page, { budget: 400 });
   await send(page, 'Find paneer');

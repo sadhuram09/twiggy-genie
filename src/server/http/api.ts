@@ -124,7 +124,13 @@ async function readJson(
   }
 }
 
-const GenieMessageSchema = z.object({ message: z.string().min(1).max(2_000) }).strict();
+const GenieMessageSchema = z
+  .object({
+    message: z.string().min(1).max(2_000),
+    /** 'voice' when the text was dictated: it then cannot approve a pending action (V-001). */
+    input: z.enum(['text', 'voice']).optional(),
+  })
+  .strict();
 const GenieDecisionSchema = z.object({ decision: z.enum(['approve', 'decline']) }).strict();
 
 function parse<S extends z.ZodType>(schema: S, raw: unknown): z.output<S> {
@@ -563,7 +569,7 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
 
   api.post('/genie/conversations/:id/messages', async (c) => {
     const g = requireGenie(c);
-    const { message } = parse(GenieMessageSchema, await readJson(c));
+    const { message, input } = parse(GenieMessageSchema, await readJson(c));
     const userId = uid(c);
     limit(c, limits.genieTurnsPerUser, userId);
     const id = c.req.param('id');
@@ -579,7 +585,7 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
           .catch(() => undefined);
       };
       try {
-        await g.agent.sendMessage(userId, id, message, send, ac.signal);
+        await g.agent.sendMessage(userId, id, message, send, ac.signal, input ?? 'text');
       } catch (error) {
         const code = error instanceof DomainError ? error.reason : 'INTERNAL_ERROR';
         const msg = error instanceof DomainError ? error.message : 'Genie hit an unexpected error';

@@ -31,7 +31,7 @@ Language
 - Understand Indian English and Hinglish food talk by meaning, not word by word: teekha/tikha = spicy, kam teekha/halka = mild, meetha = sweet, sasta = cheap, nashta = breakfast, "X ke andar / X se kam / X tak" = under ₹X, "ek aur" = one more, "isko do kar do" = make it two, a Hindi number before a dish is the quantity ("do masala dosa" = 2 masala dosa, "teen roti" = 3), "iski jagah" = instead of this. Search with the English catalogue words (paneer, dosa, biryani).
 - A conditional or partial yes ("haan, agar sasta ho", "theek hai lekin teekha kam") is not an approval: the app decides approvals from the on-screen buttons and exact replies.
 
-Style: brief, friendly, plain text. Mention the total and an estimated delivery time when relevant. Say "no recorded <allergen>" rather than "safe".`;
+Style: brief, friendly, plain text. Mention the total and an estimated delivery time when relevant. Never call a dish "safe" or say it is free of an allergen; when allergens matter, repeat only what a tool result records (for example "contains, recorded: dairy"). The app shows the recorded allergens on every dish card, and the server corrects any reply that denies a recorded allergen.`;
 
 /** Per-turn trusted context appended to the system prompt (state the model may rely on). */
 export function turnContext(

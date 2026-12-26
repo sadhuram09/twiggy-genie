@@ -75,6 +75,8 @@ export async function* streamMessage(
   conversationId: string,
   message: string,
   signal: AbortSignal,
+  /** 'voice' when any of the text was dictated: the server then never treats it as approval. */
+  input: 'text' | 'voice' = 'text',
 ): AsyncGenerator<GenieEvent> {
   let res: Response;
   try {
@@ -82,7 +84,7 @@ export async function* streamMessage(
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
-      body: JSON.stringify({ message }),
+      body: JSON.stringify({ message, input }),
       signal,
     });
   } catch (error) {

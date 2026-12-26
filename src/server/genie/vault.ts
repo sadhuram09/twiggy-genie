@@ -1,3 +1,4 @@
+import type { PreviewView } from '../../shared/genie-events.js';
 import type { HeldPreview } from './mcp-client.js';
 
 /**
@@ -11,6 +12,8 @@ export interface VaultEntry {
   conversationId: string;
   actionId: string;
   held: HeldPreview;
+  /** The card the user saw, to show it again after a dictated "yes" (never the confirmation id). */
+  view?: PreviewView;
   expiresAtMs: number;
 }
 

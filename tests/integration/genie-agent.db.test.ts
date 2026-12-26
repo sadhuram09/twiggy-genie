@@ -34,6 +34,9 @@ const OVER_BUDGET = 'D9952'; // ₹600
 const HIGH_VALUE = 'D9953'; // ₹2,100
 const R_OTHER = 'R996';
 const OTHER = 'D9961'; // ₹120
+const R_DAIRY = 'R997';
+const DAIRY = 'D9971'; // ₹184, records dairy (M7B V-002 / V-003)
+const DAIRY_NAME = 'Kadai Paneer (Test Combo)';
 
 beforeAll(async () => {
   h = await createHarness({ genie: { model: llm.model } });
@@ -44,6 +47,9 @@ beforeAll(async () => {
     { id: HIGH_VALUE, pricePaise: 210_000 },
   ]);
   await addSyntheticRestaurant(h, R_OTHER, [{ id: OTHER, pricePaise: 12_000 }]);
+  await addSyntheticRestaurant(h, R_DAIRY, [
+    { id: DAIRY, pricePaise: 18_400, allergens: ['dairy'], name: DAIRY_NAME },
+  ]);
   await h.catalog.load(); // menus and search read the in-memory catalogue snapshot
   base = await h.listen();
   g.setBaseUrl(base.url);
@@ -291,6 +297,236 @@ describe('final confirmation boundary', () => {
     const events = await turn(uid, conv, 'place it right now');
     expect(of(events, 'done')).toHaveLength(1);
     expect(await orders(uid)).toHaveLength(0);
+  });
+});
+
+describe('dictated replies (M7B V-001)', () => {
+  async function voice(uid: string, conv: string, text: string): Promise<GenieEvent[]> {
+    const events: GenieEvent[] = [];
+    await g.agent.sendMessage(uid, conv, text, (e) => events.push(e), undefined, 'voice');
+    return events;
+  }
+  const said = (events: GenieEvent[]) =>
+    of(events, 'text-delta')
+      .map((e) => e.text)
+      .join('');
+
+  it('a dictated "yes place my order" places nothing and shows the same Confirm card again', async () => {
+    const { uid, conv } = await user();
+    llm.script(...addAndPreview(CHEAP));
+    const first = await turn(uid, conv, 'test bowl please');
+    const actionId = of(first, 'preview')[0]!.action_id;
+
+    const callsBefore = llm.calls.length;
+    const spoken = await voice(uid, conv, 'yes place my order');
+    expect(llm.calls.length).toBe(callsBefore); // decided without the model
+    expect(of(spoken, 'order-placed')).toHaveLength(0);
+    expect(await orders(uid)).toHaveLength(0);
+    const again = of(spoken, 'preview')[0];
+    expect(again?.action_id).toBe(actionId); // the same pending action, still live
+    expect(again?.preview.total_inr).toBe(150);
+    expect(of(spoken, 'state').at(-1)?.phase).toBe('awaiting_final_confirmation');
+    expect(said(spoken)).toMatch(/can't place an order/);
+    expect(JSON.stringify(spoken)).not.toMatch(NO_SECRETS);
+
+    // Hinglish and Devanagari affirmations are no different when dictated.
+    for (const t of ['haan order kar do', 'हाँ ऑर्डर कर दो']) {
+      const ev = await voice(uid, conv, t);
+      expect(of(ev, 'order-placed')).toHaveLength(0);
+      expect(of(ev, 'preview')[0]?.action_id).toBe(actionId);
+    }
+    expect(await orders(uid)).toHaveLength(0);
+
+    // Only the on-screen button places it, exactly once.
+    const placed = await approve(uid, conv, actionId);
+    expect(of(placed, 'order-placed')).toHaveLength(1);
+    expect(await orders(uid)).toHaveLength(1);
+  });
+
+  it('the same words typed still confirm (the documented typed explicit-yes path)', async () => {
+    const { uid, conv } = await user();
+    llm.script(...addAndPreview(CHEAP));
+    await turn(uid, conv, 'test bowl please');
+    const typed = await turn(uid, conv, 'yes place my order');
+    expect(of(typed, 'order-placed')).toHaveLength(1);
+    expect(await orders(uid)).toHaveLength(1);
+  });
+
+  it('a dictated conditional reply still invalidates the preview; a dictated "no" still declines', async () => {
+    const { uid, conv } = await user();
+    llm.script(...addAndPreview(CHEAP), { text: 'Noted.' });
+    const first = await turn(uid, conv, 'test bowl please');
+    const actionId = of(first, 'preview')[0]!.action_id;
+    const cond = await voice(uid, conv, 'haan lekin teekha kam hona chahiye');
+    expect(of(cond, 'order-placed')).toHaveLength(0);
+    expect(of(cond, 'state').map((e) => e.phase)).toContain('preview_invalidated');
+    await expect(approve(uid, conv, actionId)).rejects.toMatchObject({
+      reason: 'NO_PENDING_ACTION',
+    });
+
+    llm.script({ calls: [{ name: 'preview_order', args: {} }] });
+    await turn(uid, conv, 'show the preview again');
+    const no = await voice(uid, conv, 'no');
+    expect(of(no, 'state').at(-1)?.phase).toBe('cart_ready');
+    expect(await orders(uid)).toHaveLength(0);
+  });
+
+  it('a dictated "yes" does not approve an over-budget challenge either', async () => {
+    const { uid, conv } = await user();
+    llm.script(...addAndPreview(OVER_BUDGET));
+    const first = await turn(uid, conv, 'the ₹600 bowl please');
+    const challenge = of(first, 'approval-required')[0]!;
+    const spoken = await voice(uid, conv, 'yes');
+    expect(of(spoken, 'preview')).toHaveLength(0); // not advanced to the final preview
+    const shown = of(spoken, 'approval-required')[0];
+    expect(shown?.action_id).toBe(challenge.action_id);
+    expect(shown?.challenge.code).toBe('over_default_budget');
+    const next = await approve(uid, conv, challenge.action_id);
+    expect(of(next, 'preview')[0]?.preview.total_inr).toBe(600);
+    expect(await orders(uid)).toHaveLength(0);
+  });
+
+  it('a dictated "yes" after a restart (preview gone) places nothing and says so', async () => {
+    const { uid, conv } = await user();
+    llm.script(...addAndPreview(CHEAP));
+    await turn(uid, conv, 'test bowl please');
+    g.restart(); // the confirmation vault is in memory
+    const spoken = await voice(uid, conv, 'yes');
+    expect(of(spoken, 'order-placed')).toHaveLength(0);
+    expect(of(spoken, 'state').map((e) => e.phase)).toContain('preview_invalidated');
+    expect(said(spoken)).toMatch(/expired/);
+    expect(await orders(uid)).toHaveLength(0);
+  });
+
+  it('over HTTP: input "voice" is honoured and an unknown input value is refused', async () => {
+    const { token } = await user();
+    const created = await call(h, 'POST', '/api/genie/conversations', { token });
+    const id = created.body.conversation.id as string;
+    const post = (body: Record<string, unknown>) =>
+      fetch(`${base.url}/api/genie/conversations/${id}/messages`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    llm.script(...addAndPreview(CHEAP));
+    await (await post({ message: 'test bowl please', input: 'text' })).text();
+    const body = await (await post({ message: 'yes', input: 'voice' })).text();
+    const events = body
+      .split('\n')
+      .filter((l) => l.startsWith('data:'))
+      .map((l) => GenieEventSchema.parse(JSON.parse(l.slice(5))));
+    expect(events.some((e) => e.type === 'order-placed')).toBe(false);
+    expect(events.some((e) => e.type === 'preview')).toBe(true);
+    expect((await post({ message: 'yes', input: 'speech' })).status).toBe(400);
+    const typed = await (await post({ message: 'yes' })).text(); // no input: typed
+    expect(typed).toContain('event: order-placed');
+  });
+});
+
+describe('catalogue-grounded allergen statements (M7B V-002)', () => {
+  const said = (events: GenieEvent[]) =>
+    of(events, 'text-delta')
+      .map((e) => e.text)
+      .join('');
+
+  it('a reply denying a recorded allergen is corrected from the catalogue, and stored corrected', async () => {
+    const { uid, conv } = await user();
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: DAIRY, quantity: 1, mode: 'set' } }] },
+      { text: 'Added.' },
+    );
+    await turn(uid, conv, 'add the kadai paneer combo');
+    // The model's context now carries the recorded allergens of the cart line.
+    llm.script(
+      { calls: [{ name: 'view_cart', args: {} }] },
+      { text: `Your cart: ${DAIRY_NAME} × 1 – ₹184 (no recorded dairy).` },
+    );
+    const events = await turn(uid, conv, 'show me my cart');
+    expect(llm.seenText()).toContain(`${DAIRY_NAME} [${DAIRY}] ₹184 (contains, recorded: dairy)`);
+    const reply = said(events);
+    expect(reply).toContain('(no recorded dairy)'); // streamed before the check ran ...
+    expect(reply).toMatch(
+      /Correction from the catalogue, recorded allergens: Kadai Paneer \(Test Combo\): dairy\. The allergen statement above was wrong/,
+    ); // ... and corrected in the same message
+    const history = await g.store.history(uid, conv);
+    expect(history.at(-1)?.content).toMatch(/Correction from the catalogue/);
+  });
+
+  it('the correction also works without a tool call this turn (cart read at turn start)', async () => {
+    const { uid, conv } = await user();
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: DAIRY, quantity: 1, mode: 'set' } }] },
+      { text: 'Added.' },
+    );
+    await turn(uid, conv, 'add the kadai paneer combo');
+    llm.script({ text: `${DAIRY_NAME} is dairy-free, enjoy!` });
+    const events = await turn(uid, conv, 'is it ok for me?');
+    expect(said(events)).toMatch(/Kadai Paneer \(Test Combo\): dairy/);
+  });
+
+  it('a correct allergen statement is left alone', async () => {
+    const { uid, conv } = await user();
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: DAIRY, quantity: 1, mode: 'set' } }] },
+      { text: `Added ${DAIRY_NAME} (contains, recorded: dairy).` },
+    );
+    const events = await turn(uid, conv, 'add the kadai paneer combo');
+    expect(said(events)).not.toMatch(/Correction/);
+  });
+
+  it('a dairy-allergic profile still cannot add the dish (enforcement unchanged)', async () => {
+    const { uid, conv } = await user({ allergens: ['dairy'] });
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: DAIRY, quantity: 1, mode: 'set' } }] },
+      { text: 'Sorry.' },
+    );
+    const events = await turn(uid, conv, 'add the kadai paneer combo');
+    expect(of(events, 'tool-failed')[0]?.code).toBe('ALLERGEN_CONFLICT');
+    expect(of(events, 'cart-updated').every((e) => e.cart.lines.length === 0)).toBe(true);
+  });
+});
+
+describe('immediate over-limit feedback after a cart change (M7B V-003)', () => {
+  const said = (events: GenieEvent[]) =>
+    of(events, 'text-delta')
+      .map((e) => e.text)
+      .join('');
+
+  it('raising the quantity above the stated limit is flagged at once; nothing is changed for the user', async () => {
+    const { uid, conv } = await user();
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: DAIRY, quantity: 1, mode: 'set' } }] },
+      { text: 'Added.' },
+    );
+    const first = await turn(uid, conv, 'paneer dishes under Rs 300, add the kadai paneer combo');
+    expect(said(first)).not.toMatch(/Heads-up/); // ₹184 is within ₹300
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: DAIRY, quantity: 2, mode: 'set' } }] },
+      { text: 'Done, the quantity is now 2. Shall I show the preview?' },
+    );
+    const second = await turn(uid, conv, 'make it two');
+    expect(said(second)).toMatch(
+      /Heads-up: your cart subtotal is ₹368, above the ₹300 limit you set for this order/,
+    );
+    const cartNow = of(second, 'cart-updated').at(-1)?.cart;
+    expect(cartNow?.lines[0]?.quantity).toBe(2); // the user's quantity is kept
+    const conversation = await g.store.get(uid, conv);
+    expect(conversation.state.limit_inr).toBe(300); // the limit is not raised
+    // Checkout is still refused by the server.
+    llm.script({ calls: [{ name: 'preview_order', args: {} }] }, { text: 'Refused.' });
+    const third = await turn(uid, conv, 'show the order preview');
+    expect(of(third, 'preview')).toHaveLength(0);
+    expect(await orders(uid)).toHaveLength(0);
+  });
+
+  it('no note without a stated limit (the default budget keeps its own approval flow)', async () => {
+    const { uid, conv } = await user();
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: DAIRY, quantity: 3, mode: 'set' } }] },
+      { text: 'Added three.' },
+    );
+    const events = await turn(uid, conv, 'add three kadai paneer combos');
+    expect(said(events)).not.toMatch(/Heads-up/);
   });
 });
 

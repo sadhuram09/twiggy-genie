@@ -153,4 +153,15 @@ describe('reply-language hint per turn (M7B)', () => {
     expect(replyLanguageHint(replyLang('मुझे पनीर वाली कोई डिश दिखाइए'))).toMatch(/Devanagari/);
     expect(replyLanguageHint(replyLang('show me paneer dishes under 300'))).toBeNull();
   });
+
+  it('states English for a clearly English message, so a Hindi conversation does not carry over', async () => {
+    const { replyLang, replyLanguageHint } = await import('../../src/server/genie/agent.js');
+    const m = 'show me my cart';
+    expect(replyLanguageHint(replyLang(m), m)).toMatch(/reply in English/);
+    // Too short to tell: the conversation's language is kept.
+    expect(replyLanguageHint(replyLang('ok'), 'ok')).toBeNull();
+    expect(replyLanguageHint(replyLang('paneer tikka'), 'paneer tikka')).toBeNull();
+    const h = 'mujhe paneer dikhao';
+    expect(replyLanguageHint(replyLang(h), h)).toMatch(/Hinglish/);
+  });
 });

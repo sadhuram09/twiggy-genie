@@ -206,7 +206,14 @@ Reproduce: `EVAL_BASE=http://127.0.0.1:3000 pnpm eval:official`. This needs the 
 - **Groq fallback.** `openai/gpt-oss-120b` is slower under its 8K tokens/min limit (about one ordering turn a minute). It sometimes answers Hinglish in English.
 - **Results vary.** Real-model results vary between runs (Hinglish 10–12 of 12 across runs). Only the 10-intent subset was rerun after M6; the 40-intent table is the M6 result for its commit.
 - **Data limits.** The catalogue does not record fish, sesame or mustard, so dishes cannot be confirmed free of them and Genie refuses those orders. There are no meal-time tags; time-of-day picks use Twiggy's own cuisine mapping.
-- **Voice.** Uses the browser's Web Speech API. Chrome and Edge send audio to their vendor's speech service, and Firefox has no recognition. Tested browsers are listed in docs/M7_BONUS.md §B.
+- **Voice.**
+  - Uses the browser's Web Speech API. Chrome and Edge send audio to their vendor's speech service, and Firefox has no recognition.
+  - Physically tested only in Chrome, by the owner (docs/M7_BONUS.md §B).
+  - A dictated "yes" never approves; the on-screen button does. This rests on a mark set by the browser: it protects honest users, not against a modified client.
+- **Model wording is checked, not perfect.**
+  - A reply that denies a recorded allergen is corrected from the catalogue in the same message, but the wrong sentence has already streamed. The dish cards are the authoritative allergen display.
+  - After a cart change, an over-limit note compares the subtotal with the stated limit.
+  - Spice claims in swaps ("less spicy") are the model's, not enforced.
 - **MCP clients.** Tested: the official TypeScript SDK client (both protocol eras), MCP Inspector CLI and Genie. Clients that only support OAuth cannot connect.
 - **Restarts.** A restart clears in-memory rate-limit windows and any open checkout preview; the user requests the preview again. Conversations and carts persist.
 - **No accessibility audit.** No formal accessibility audit has been done.

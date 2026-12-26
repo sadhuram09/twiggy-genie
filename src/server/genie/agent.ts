@@ -8,6 +8,8 @@ import { GenieEvent as GenieEventSchema } from '../../shared/genie-events.js';
 import { DomainError } from '../commerce/errors.js';
 import type { Logger } from '../logger.js';
 import type { PendingKind } from './approval.js';
+import type { AllergenFact } from './allergen-claims.js';
+import { allergenCorrection, collectAllergenFacts } from './allergen-claims.js';
 import { classifyReply, extractSpendingLimit } from './approval.js';
 import type { GenieMcpOptions, ModelTool, ToolOutcome } from './mcp-client.js';
 import { GenieMcpSession, TRUSTED_ONLY_ARGS } from './mcp-client.js';
@@ -125,7 +127,14 @@ export interface SuggestionContext {
  * M7B: the reply language, stated per turn for Hinglish and Hindi messages, because some models
  * (Groq gpt-oss) answered a Hinglish request in English despite the system prompt.
  */
-export function replyLanguageHint(lang: ReplyLang): string | null {
+export function replyLanguageHint(lang: ReplyLang, message = ''): string | null {
+  if (lang === 'en') {
+    // M7B: an English message after Hindi turns got a Hindi reply. Stated only for clearly
+    // English messages (three or more words), so "ok" or a dish name keeps the current language.
+    return (message.match(/\b[a-z]{2,}\b/gi) ?? []).length >= 3
+      ? 'The user wrote in English: write your reply in English.'
+      : null;
+  }
   if (lang === 'hinglish')
     return 'The user wrote in Hinglish (Hindi in Roman script): write your reply in Hinglish, in Roman script.';
   if (lang === 'hindi')
@@ -224,6 +233,8 @@ interface TurnCtx {
   refusal: { tool: string; message: string } | null;
   /** The user's message this turn (to tell a requested city from a guessed one). */
   message: string;
+  /** Recorded allergens of every dish a trusted tool result showed this turn (V-002). */
+  allergenFacts: Map<string, AllergenFact>;
 }
 
 export class GenieAgent {
@@ -248,6 +259,13 @@ export class GenieAgent {
     text: string,
     emit: Emit,
     signal?: AbortSignal,
+    /**
+     * How the browser says the text was entered. 'voice' (dictated, then sent with Send) never
+     * approves a pending action; the on-screen button is still required (M7B V-001). This is a
+     * client-reported hint for honest clients, not a security boundary: every action still
+     * needs a preview, the server-side guardrails and a deterministic approval.
+     */
+    input: 'text' | 'voice' = 'text',
   ): Promise<void> {
     const message = text.trim();
     if (message.length === 0 || message.length > MAX_MESSAGE_CHARS) {
@@ -275,6 +293,19 @@ export class GenieAgent {
         // 1. A pending consequential action is resolved deterministically, never by the LLM.
         if (state.pending) {
           const reply = classifyReply(message, PENDING_KIND[state.pending.kind]);
+          if (reply === 'approve' && input === 'voice') {
+            // A dictated "yes" keeps the action pending and shows its card again; only the
+            // on-screen button (or a typed reply) can carry it out.
+            const out = this.#askOnScreen(
+              userId,
+              conversationId,
+              state,
+              replyLang(message),
+              safeEmit,
+            );
+            await this.#finish(conv, state, out, 'A', null, turnId, safeEmit, started);
+            return;
+          }
           if (reply === 'approve') {
             const { text: out, policy } = await this.#execute(
               conv,
@@ -462,6 +493,7 @@ export class GenieAgent {
       pending: null,
       recent: [],
       message,
+      allergenFacts: new Map(),
     };
 
     // Live cart for context (trusted read; not a model tool call).
@@ -470,6 +502,7 @@ export class GenieAgent {
     let defaultBudget: number | null = null;
     const cart = await session.callTrusted('view_cart', {});
     if (cart.ok) {
+      collectAllergenFacts(cart.data, ctx.allergenFacts);
       const view = cartView(cart.data);
       if (view) {
         emit({ type: 'cart-updated', cart: view });
@@ -480,16 +513,22 @@ export class GenieAgent {
           view.lines.length === 0
             ? 'empty'
             : `${view.restaurant?.name ?? ''} (${view.restaurant?.id ?? ''}): ${view.lines
-                .map((l) => `${l.quantity}× ${l.name} [${l.dish_id}] ₹${l.line_total_inr}`)
+                .map((l) => {
+                  // Recorded allergens from the catalogue, so the model's context has them (V-002).
+                  const rec = ctx.allergenFacts.get(l.name.toLowerCase())?.allergens ?? [];
+                  const contains = rec.length ? ` (contains, recorded: ${rec.join(', ')})` : '';
+                  return `${l.quantity}× ${l.name} [${l.dish_id}] ₹${l.line_total_inr}${contains}`;
+                })
                 .join(', ')}; subtotal ₹${view.subtotal_inr}`;
       }
     }
 
     const basePre = prePolicy({ message, cartLines, hasRecentItems: state.recent.length > 0 });
     const lang = replyLang(message);
-    const extra = [hindiQuantityHint(message, lang === 'hinglish'), replyLanguageHint(lang)].filter(
-      Boolean,
-    );
+    const extra = [
+      hindiQuantityHint(message, lang === 'hinglish'),
+      replyLanguageHint(lang, message),
+    ].filter(Boolean);
     const pre = extra.length
       ? { ...basePre, hint: [basePre.hint, ...extra].filter(Boolean).join(' ') }
       : basePre;
@@ -661,6 +700,25 @@ export class GenieAgent {
     if (PLACED_CLAIM.test(text)) {
       suffix +=
         '\n\n(Note: nothing has been ordered in this message. Orders are placed only after you confirm the preview.)';
+    }
+    // A cart change that puts the subtotal above the user's stated hard limit is said at once,
+    // from the trusted cart and limit; nothing is changed for them (V-003).
+    if (
+      ctx.mutated &&
+      ctx.cart &&
+      ctx.cart.lines.length > 0 &&
+      state.limit_inr !== null &&
+      ctx.cart.subtotal_inr > state.limit_inr &&
+      !ctx.preview &&
+      !ctx.approvals
+    ) {
+      suffix += overLimitNote(ctx.cart.subtotal_inr, state.limit_inr, lang);
+    }
+    // Nor for the catalogue's recorded allergens: a denied recorded allergen is corrected (V-002).
+    const allergenNote = allergenCorrection(text, ctx.allergenFacts, lang);
+    if (allergenNote) {
+      suffix += allergenNote;
+      this.deps.logger.warn('genie allergen claim corrected', { turn_id: turnId });
     }
     const cartNow =
       ctx.mutated && ctx.cart
@@ -870,6 +928,7 @@ export class GenieAgent {
     if (!outcome.ok) return this.#toolFailed(ctx, name, args, outcome, callId, label);
 
     const data = outcome.data;
+    collectAllergenFacts(data, ctx.allergenFacts);
     ctx.emit({
       type: 'tool-completed',
       call_id: callId,
@@ -1053,14 +1112,15 @@ export class GenieAgent {
     if (!held) return '';
     const id = randomUUID();
     const expiresAtMs = Date.parse(held.expiresAt);
+    const view = previewView(data);
     this.deps.vault.put({
       userId: conv.userId,
       conversationId: conv.id,
       actionId: id,
       held,
+      view,
       expiresAtMs: Number.isFinite(expiresAtMs) ? expiresAtMs : this.#clock().getTime() + 600_000,
     });
-    const view = previewView(data);
     state.pending = {
       kind: 'final_order',
       id,
@@ -1412,6 +1472,73 @@ export class GenieAgent {
     }
   }
 
+  /**
+   * A dictated approval: nothing is carried out. The pending action's card is emitted again
+   * (same action id) so its button is live in this turn.
+   */
+  #askOnScreen(
+    userId: string,
+    conversationId: string,
+    state: GenieState,
+    lang: ReplyLang,
+    emit: Emit,
+  ): string {
+    const pending = state.pending;
+    if (!pending) return '';
+    const say = (en: string, hinglish: string, hindi: string) =>
+      lang === 'hindi' ? hindi : lang === 'hinglish' ? hinglish : en;
+    switch (pending.kind) {
+      case 'final_order': {
+        const entry = this.deps.vault.peek(userId, conversationId, pending.id);
+        if (!entry?.view) {
+          this.#invalidatePending(userId, conversationId, state, emit);
+          return say(
+            'That order preview has expired, so nothing was placed. Ask me for a fresh preview, or press Review order in your cart.',
+            'Woh order preview expire ho gaya, isliye kuch place nahi hua. Naya preview maangiye, ya cart mein Review order dabaiye.',
+            'वह ऑर्डर प्रीव्यू समाप्त हो गया, इसलिए कुछ ऑर्डर नहीं हुआ। नया प्रीव्यू माँगें, या कार्ट में Review order दबाएँ।',
+          );
+        }
+        emit({ type: 'preview', action_id: pending.id, preview: entry.view });
+        emit({ type: 'state', phase: state.phase });
+        return say(
+          `I heard "yes", but a spoken reply can't place an order. Please check the order below and press Confirm & place order (₹${pending.total_inr}). Nothing has been placed yet.`,
+          `Maine "haan" suna, lekin bolkar order place nahi hota. Neeche order check karke Confirm & place order (₹${pending.total_inr}) dabaiye. Abhi kuch place nahi hua hai.`,
+          `मैंने "हाँ" सुना, लेकिन बोलकर ऑर्डर नहीं होता। नीचे ऑर्डर देखकर Confirm & place order (₹${pending.total_inr}) दबाएँ। अभी कुछ ऑर्डर नहीं हुआ है।`,
+        );
+      }
+      case 'approvals': {
+        const first = pending.remaining[0]!;
+        emit({
+          type: 'approval-required',
+          action_id: pending.id,
+          challenge: first,
+          total_inr: pending.total_inr,
+          remaining: pending.remaining.length,
+        });
+        emit({ type: 'state', phase: state.phase });
+        return say(
+          `I heard "yes", but a spoken reply can't approve this. Please read the note below and press Approve if you agree. Nothing has been approved yet.`,
+          `Maine "haan" suna, lekin bolkar approve nahi hota. Neeche note padhkar sahi lage to Approve dabaiye. Abhi kuch approve nahi hua hai.`,
+          `मैंने "हाँ" सुना, लेकिन बोलकर मंज़ूरी नहीं होती। नीचे का नोट पढ़कर ठीक लगे तो Approve दबाएँ। अभी कुछ मंज़ूर नहीं हुआ है।`,
+        );
+      }
+      case 'cancel_order':
+      case 'replace_cart': {
+        emit({
+          type: 'confirmation-required',
+          action_id: pending.id,
+          kind: pending.kind,
+          message: pendingQuestion(pending),
+        });
+        return say(
+          `I heard "yes", but a spoken reply can't do this. Please press the button below to confirm. Nothing has changed yet.`,
+          `Maine "haan" suna, lekin bolkar yeh nahi hota. Confirm karne ke liye neeche ka button dabaiye. Abhi kuch nahi badla.`,
+          `मैंने "हाँ" सुना, लेकिन बोलकर यह नहीं होता। पुष्टि के लिए नीचे का बटन दबाएँ। अभी कुछ नहीं बदला।`,
+        );
+      }
+    }
+  }
+
   #invalidatePending(userId: string, conversationId: string, state: GenieState, emit: Emit): void {
     const pending = state.pending;
     if (!pending) return;
@@ -1549,6 +1676,15 @@ export function withoutNulls<T>(value: T): T {
     return out as T;
   }
   return value;
+}
+
+/** V-003: the cart is above the limit the user stated for this order (trusted values only). */
+export function overLimitNote(subtotal: number, limit: number, lang: ReplyLang): string {
+  if (lang === 'hindi')
+    return `\n\nध्यान दें: कार्ट का सबटोटल ₹${subtotal} है, जो इस ऑर्डर के लिए आपकी ₹${limit} की सीमा से ज़्यादा है, इसलिए ऐसे चेकआउट नहीं होगा। मात्रा कम करें, सस्ती डिश चुनें, या नई सीमा बताएँ।`;
+  if (lang === 'hinglish')
+    return `\n\nDhyan dijiye: cart ka subtotal ₹${subtotal} hai, jo is order ke liye aapki ₹${limit} ki limit se zyada hai, isliye aise checkout nahi hoga. Quantity kam kijiye, sasti dish chuniye, ya nayi limit bataiye.`;
+  return `\n\nHeads-up: your cart subtotal is ₹${subtotal}, above the ₹${limit} limit you set for this order, so it can't be checked out as it is. Reduce the quantity, choose a cheaper dish, or tell me a new limit.`;
 }
 
 function pendingQuestion(p: PendingAction): string {

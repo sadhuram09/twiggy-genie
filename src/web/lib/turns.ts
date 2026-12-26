@@ -56,13 +56,15 @@ export interface Turn {
   streaming: boolean;
   /** Set for a user turn whose request failed before Genie took it (offers Retry). */
   failedToSend?: boolean;
+  /** A user turn whose text was (partly) dictated; a retry sends it as voice again. */
+  input?: 'text' | 'voice';
 }
 
 let seq = 0;
 export const newId = (p: string) => `${p}-${Date.now().toString(36)}-${(seq++).toString(36)}`;
 
-export function userTurn(text: string): Turn {
-  return { ...emptyAssistant(), id: newId('u'), role: 'user', text, streaming: false };
+export function userTurn(text: string, input: 'text' | 'voice' = 'text'): Turn {
+  return { ...emptyAssistant(), id: newId('u'), role: 'user', text, streaming: false, input };
 }
 
 export function emptyAssistant(): Turn {

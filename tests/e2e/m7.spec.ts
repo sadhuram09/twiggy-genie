@@ -130,6 +130,46 @@ test.describe('voice input (mocked browser speech)', () => {
     await expect.poll(async () => (await voiceLog(page)).spoken.length).toBe(1);
   });
 
+  test('a dictated "yes place my order" + Send places nothing; the on-screen Confirm does (V-001)', async ({
+    page,
+  }) => {
+    await mockSpeech(page, { transcript: ['yes place', 'my order'] });
+    await quickStart(page);
+    await send(page, 'add paneer and checkout');
+    await settled(page);
+    await expect(page.locator('.card-preview')).toHaveCount(1);
+    const box = page.getByLabel('Message Genie');
+    await page.getByRole('button', { name: /Speak your message/ }).click();
+    await expect(box).toHaveValue('yes place my order');
+    await page.getByRole('button', { name: 'Send message' }).click();
+    await settled(page);
+    await expect(page.locator('.msg-user').last()).toContainText('yes place my order');
+    await expect(page.locator('.msg-genie').last()).toContainText("can't place an order");
+    await expect(page.locator('.card-placed')).toHaveCount(0);
+    // The same preview is shown again with a live Confirm button: only that places the order.
+    const preview = page.locator('.card-preview').last();
+    const confirm = preview.getByRole('button', { name: /Confirm & place order/ });
+    await expect(confirm).toBeEnabled();
+    await confirm.click();
+    await expect(page.locator('.card-placed')).toHaveCount(1);
+  });
+
+  test('dictation that is cleared and replaced by typing is sent as typed text (V-001)', async ({
+    page,
+  }) => {
+    await mockSpeech(page, { transcript: ['yes place my order'] });
+    await quickStart(page);
+    await send(page, 'add paneer and checkout');
+    await settled(page);
+    const box = page.getByLabel('Message Genie');
+    await page.getByRole('button', { name: /Speak your message/ }).click();
+    await expect(box).toHaveValue('yes place my order');
+    await box.fill('');
+    await send(page, 'yes'); // the documented typed explicit "yes" still confirms
+    await settled(page);
+    await expect(page.locator('.card-placed')).toHaveCount(1);
+  });
+
   test('a denied microphone explains itself and leaves typing available', async ({ page }) => {
     await mockSpeech(page, { error: 'not-allowed' });
     await quickStart(page);
