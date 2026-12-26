@@ -69,7 +69,7 @@ flowchart LR
 
 Database tables: `restaurants`, `dishes`, `catalog_imports`, `users`, `auth_tokens`, `profiles`, `user_allergens`, `addresses`, `carts`, `cart_items`, `approval_challenges`, `confirmations`, `orders`, `order_items`, `order_status_events`, `tool_audit`, `genie_conversations`, `genie_messages`. Migrations: `drizzle/0000`–`0006`, forward only.
 
-**Database roles.** Migrations and the seed use `MIGRATION_DATABASE_URL` when set, otherwise `DATABASE_URL`. The runtime can use the least-privilege role from `scripts/db/app-role.sql`, which can only read and write rows (see docs/DEPLOYMENT.md).
+**Database roles.** Migrations and the seed use `MIGRATION_DATABASE_URL` when set, otherwise `DATABASE_URL`. The runtime can use the least-privilege role from `scripts/db/app-role.sql`, which can only read and write rows. Production has done so since 2026-12-26: the server connects as `twiggy_app`, and the build migrates and seeds as `neondb_owner` (see docs/DEPLOYMENT.md).
 
 ## Trust boundaries
 

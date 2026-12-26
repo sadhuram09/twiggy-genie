@@ -240,6 +240,11 @@ Dishes that no longer fit are left out and counted ("2 earlier dishes no longer 
 - Lint, types, format, migration drift and all three scans clean; `src/server/mcp` unchanged.
 - Gemini real-model: Hinglish r5 12/12; official subset 9/10, with case 5 passing on a rerun after two Gemini 503s in the middle of a turn, where switching models is correctly not allowed.
 - Production (`b5520e5`): MCP smoke 23/23 and both live browser tests passed (see DEPLOYMENT.md).
+- Production (`cccd78c`, runtime role `twiggy_app`, 2026-12-26):
+  - authenticated model chain: 3 models, none skipped
+  - smoke tests: MCP 23/23, Genie 7/7, backend 11/11 (lifecycle to DELIVERED, cross-user isolation, replay)
+  - both live browser tests passed
+  - details in DEPLOYMENT.md
 
 ## M7B release hardening (2026-12-25)
 
@@ -248,7 +253,7 @@ Each item on the release checklist was reviewed against the code and production.
 | Area | Finding | Action |
 |---|---|---|
 | Evaluation and guest account retention | Expired tokens and conversations older than 30 days are purged. Users are never deleted. New accounts are capped at 5,000 a day globally, plus per-IP limits. Production holds 71 users and 24 orders, and uses 10.3 MB of the 512 MB database. Evaluation tokens last 60 days, so no evaluation user could be purged before 2027-01-31. | No change: storage is not at risk in the evaluation window. Documented. |
-| Production database permissions | The runtime connects as `neondb_owner`, which owns every table and has CREATEROLE, CREATEDB and BYPASSRLS. The runtime needs only row reads and writes. | Added `scripts/db/app-role.sql` (a least-privilege `twiggy_app` role) and `MIGRATION_DATABASE_URL` for build-time migrations and the seed. Backward compatible. Verified locally: all three smoke tests pass under the role, and DDL is refused. Switching production is an owner step (DEPLOYMENT.md). |
+| Production database permissions | The runtime connects as `neondb_owner`, which owns every table and has CREATEROLE, CREATEDB and BYPASSRLS. The runtime needs only row reads and writes. | Added `scripts/db/app-role.sql` (a least-privilege `twiggy_app` role) and `MIGRATION_DATABASE_URL` for build-time migrations and the seed. Backward compatible. Verified locally: all three smoke tests pass under the role, and DDL is refused. **Applied in production on 2026-12-26:** the server connects as `twiggy_app` and the build migrates as the owner. This was verified with read-only owner queries and the full production smoke and browser suite (DEPLOYMENT.md). |
 | Rate limiting and provider exhaustion | Per-user and per-IP limits exist. Every model is free-tier, so the combined capacity is roughly 400–500 Genie turns a day across all users. When it runs out, Genie answers at once and points to manual browsing; MCP and REST are unaffected. | No new limits, since tighter global caps would also throttle evaluators. Documented as a known limitation. |
 | Authentication resource consumption | scrypt (128 MiB) runs one derivation at a time on the 512 MB instance, but the waiting queue had no bound. | The queue is now bounded at 16. Beyond that, sign-in fails fast with a retryable 429. Unit test added. |
 | Temporary and diagnostic endpoints | The diagnostic endpoint was removed in 5e24170. The `proxy headers` startup log (first 5 requests, header classes only, never addresses) is the documented way to check `CLIENT_IP_HEADER`. | Kept the log. No endpoints to remove. |

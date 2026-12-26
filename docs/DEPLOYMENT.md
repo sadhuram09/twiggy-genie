@@ -1,8 +1,29 @@
 # Deployment Guide
 
-> **Status (M7B, 2026-12-25): commit `b5520e5` deployed and verified remotely** (results below). The M7B hardening commit needs a manual deploy.
+> **Status (M7B, 2026-12-26): commit `cccd78c` deployed and verified remotely. Since 2026-12-26 the server connects as the least-privilege `twiggy_app` role, and the build migrates and seeds as the owner** (results below).
+>
+> **Earlier status (M7B, 2026-12-25):** commit `b5520e5` deployed and verified remotely.
 >
 > **Earlier status (M5.1, 2026-12-24): deployed and verified remotely.** The app is live at https://twiggy-genie-knj8.onrender.com (Render Free, Singapore) with Neon Free PostgreSQL 18 (Singapore). Uptime is **not guaranteed**: the free tiers sleep, have monthly quotas and offer no SLA (see below).
+
+### M7B post-switch verification (2026-12-26, production commit `cccd78c`, runtime role `twiggy_app`)
+
+The owner switched the Render credentials, then used *Save, rebuild, and deploy*. All checks ran against the public URL, or as read-only SQL queries made as the owner (`default_transaction_read_only=on`). Only synthetic accounts were used.
+
+| Check | Result |
+|---|---|
+| `/healthz`, `/readyz` | 200. `commit: cccd78c`. Database ok (2 ms), catalogue ready. Uptime was continuous throughout the checks below (457 s when last read), with no restarts. |
+| Runtime role | `pg_stat_activity`: every application connection (`postgres.js`, 2 to 3 idle) is `twiggy_app`, and no application connection uses `neondb_owner`. |
+| `twiggy_app` privileges | Not superuser, no CREATEDB, no CREATEROLE, no BYPASSRLS, no INHERIT, member of no role. Has SELECT, INSERT, UPDATE and DELETE on all 18 tables, and no TRUNCATE, REFERENCES or TRIGGER. Has USAGE on the 4 sequences. As `twiggy_app`, creating a table, truncating `orders` and creating a role were each refused. |
+| Credential separation | `twiggy_app` has no access to the `drizzle` schema, where the migration journal lives, and cannot create in the database. The rebuild's `db:migrate` succeeded, so it must have used `MIGRATION_DATABASE_URL` (the owner). The seed then recorded catalogue import #12 (05:53 UTC). All 19 tables, including the migration journal, are still owned by `neondb_owner`. |
+| Migrations | 7 of 7 applied. |
+| Catalogue | 120 restaurants and 3000 dishes, none orphaned. The latest import's `dataset_sha256` equals the pinned zip hash in `scripts/dataset/manifest.json`, and the seed reported 3120 rows unchanged. |
+| Model chain (authenticated, synthetic evaluation token) | `GET /api/genie/status` lists `google:gemini-3.5-flash-lite` → `google:gemini-3.1-flash-lite` → `groq:openai/gpt-oss-120b`, with `skipped: []`. Without a token the endpoint returns 401. |
+| `pnpm smoke:mcp` | pass, 23 steps (legacy era): includes a refused bogus confirmation, an idempotent replay, and another user blocked from the order. |
+| `pnpm smoke:genie` | pass, 7 steps (real model). |
+| `pnpm smoke:backend` | PASS, 11 steps: preview → place → tracking through PLACED, ACCEPTED, PREPARING, OUT_FOR_DELIVERY and DELIVERED. Another user gets 404 for the order and cannot use the confirmation, and the idempotent replay is verified. |
+| `tests/e2e-live/production-m7.spec.ts` | 2 passed (4.3 min). (1) The manual path from browse through reviewed checkout to tracking until **Delivered**, then the history and time-of-day picks and settings persistence. (2) Hinglish ordering with the real model: "haan, lekin agar sasta ho tabhi" placed nothing, and only the on-screen confirmation placed the order. |
+| Permission errors | None surfaced: every flow above, including token issue, carts, orders, status events, Genie messages and tool audit, completed under `twiggy_app`. Render's log was not available to this check; the owner can search it for `permission denied` (see step 3 below). |
 
 ### M7B release verification (2026-12-25, production commit `b5520e5`)
 
@@ -67,7 +88,7 @@ Don't set `NODE_ENV=production` as an environment variable. The build would then
 | `GENIE_MODEL` / `GENIE_FALLBACK_MODEL` | `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite` (M4.1 findings) |
 | `GROQ_API_KEY` | **Secret** (optional). Personal Groq key, free plan, no billing. |
 | `GENIE_FALLBACKS` | `groq:openai/gpt-oss-120b`: last-resort fallback after both Gemini models, verified in M7B (docs/M7_BONUS.md). An entry whose key is missing is skipped and listed in `GET /api/genie/status`. |
-| `MIGRATION_DATABASE_URL` | **Secret** (optional). Owner connection string for the build's `db:migrate` and `db:seed`. Set it only when `DATABASE_URL` uses the least-privilege role below. |
+| `MIGRATION_DATABASE_URL` | **Secret** (optional). Owner connection string for the build's `db:migrate` and `db:seed`. Set it only when `DATABASE_URL` uses the least-privilege role below. **Production (since 2026-12-26):** `MIGRATION_DATABASE_URL` holds the `neondb_owner` URL and `DATABASE_URL` the `twiggy_app` URL, both direct (non-pooled) connections. |
 | `TRUST_PROXY` | `true`. Rate limits key on the client address. `CLIENT_IP_HEADER` (for example `cf-connecting-ip`) is set only after the `proxy headers` startup log line shows that the edge header is present **and** the edge refuses or overwrites a client-sent value (verified; see below). |
 | `AUTH_HASH_CONCURRENCY` | `1`, for the 512 MB instance |
 | `ACCOUNTS_PER_DAY` | Default 5000: new accounts per day in total, across eval tokens and registrations. Bounds storage abuse. |
@@ -75,9 +96,9 @@ Don't set `NODE_ENV=production` as an environment variable. The build would then
 
 Optional: `MCP_ALLOWED_ORIGINS`, `MCP_TIMEOUT_MS`, and the `GENIE_*` limits in `docs/DEVELOPMENT.md`.
 
-## Least-privilege runtime role (M7B, optional and recommended)
+## Least-privilege runtime role (M7B; applied in production on 2026-12-26)
 
-The app connects as `neondb_owner` by default. That role owns every table and has CREATEROLE, CREATEDB and BYPASSRLS. The running server only reads and writes rows, so it can use a role that cannot change the schema:
+Without this role, the app connects as `neondb_owner`. That role owns every table and has CREATEROLE, CREATEDB and BYPASSRLS. The running server only reads and writes rows, so it can use a role that cannot change the schema:
 
 1. **Create the role with SQL, not in the Neon Console.** Console roles join `neon_superuser`. Run this from a terminal of your own; nothing is printed:
    ```sh
@@ -86,10 +107,24 @@ The app connects as `neondb_owner` by default. That role owns every table and ha
    ```
    Re-running the script is safe.
 2. **Update Render.** Set `MIGRATION_DATABASE_URL` to the current owner URL. Set `DATABASE_URL` to the same URL with user `twiggy_app` and the new password, keeping the host, database and `sslmode`.
-3. **Deploy and verify.** Run a manual deploy, then check `/readyz`, run `smoke:mcp`, and do one browser order.
-4. **Rollback.** Set `DATABASE_URL` back to the owner URL.
+3. **Deploy and verify.** Use *Save, rebuild, and deploy*, so the build proves that migrations run as the owner. Then:
+   - check `/readyz`
+   - run the smoke tests and one browser order
+   - confirm the connected role with a read-only owner query:
+     ```sql
+     select usename, count(*) from pg_stat_activity
+     where datname = current_database() and backend_type = 'client backend'
+     group by 1;
+     ```
+   - search the Render log for `permission denied`
+4. **Rollback.** Set `DATABASE_URL` back to the value of `MIGRATION_DATABASE_URL` (the owner URL), then *Save and deploy*. Leaving the unused `twiggy_app` role in place is harmless. To drop it, run as the owner: `revoke all on all tables in schema public from twiggy_app; revoke all on all sequences in schema public from twiggy_app; alter default privileges in schema public revoke all on tables from twiggy_app; alter default privileges in schema public revoke all on sequences from twiggy_app; revoke usage on schema public from twiggy_app; revoke connect on database neondb from twiggy_app; drop role twiggy_app;`
+5. **Password rotation.** Re-running the script does **not** change the password of an existing role. Instead, generate a new `APP_PASSWORD` as in step 1, then run:
+   ```sh
+   echo "ALTER ROLE twiggy_app PASSWORD :'app_password';" | psql "$OWNER_URL" -v ON_ERROR_STOP=1 -v app_password="$APP_PASSWORD"
+   ```
+   Then update `DATABASE_URL` on Render and deploy. The old password stops working at once, so a running instance fails until it is redeployed.
 
-Verified locally (2026-12-25) with the production build running as `twiggy_app`:
+Applied to production on 2026-12-26 (see the post-switch verification at the top). Before that, it was verified locally (2026-12-25), and then on 2026-12-25 with the production build running locally against the production database as `twiggy_app` (MCP 23/23, Genie 7/7, backend 11/11). The local verification, with the production build running as `twiggy_app`:
 - `smoke:backend` 11/11, `smoke:mcp` 23/23 and `smoke:genie` 7/7, with no permission errors
 - `CREATE TABLE` and `DROP TABLE orders` are refused
 

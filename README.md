@@ -27,7 +27,7 @@ Other clients are untested.
 - There is no uptime guarantee and no keep-alive pinging (see [DEPLOYMENT](docs/DEPLOYMENT.md)).
 - Orders and delivery are **simulated**.
 
-> **Project status: release candidate (M7B), feature-frozen.** Production runs commit `b5520e5` (verified 2026-12-25; the hardening commit after it is documented below and needs a manual deploy). Implemented and tested:
+> **Project status: release candidate (M7B), feature-frozen.** Production runs commit `cccd78c` with a least-privilege database role at runtime (verified 2026-12-26; see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)). Implemented and tested:
 > - the commerce backend
 > - the eight-tool MCP server
 > - the Genie agent, with a Gemini → Groq model chain
