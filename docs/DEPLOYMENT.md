@@ -1,6 +1,19 @@
 # Deployment Guide
 
-> **Final release candidate (2026-12-26): waiting for the owner's deploy.** Production still runs `422b698`. The candidate adds A1-FIX (`40770b7`), A1 closure and A2 fixes. It needs **no migration and no new required setting**. The optional `GENIE_MAX_CONCURRENT_TURNS` defaults to 8. See *Final release deployment* below and `docs/FINAL_RELEASE_REPORT.md`.
+> **Final release (2026-12-26): commit `b85dbb5` deployed by the owner and accepted. Application code is frozen.**
+> - The production checks passed: `/healthz` reports `b85dbb5`, and `/readyz` is ready (database 2 ms, catalogue ready).
+> - Production acceptance results are below and in `docs/FINAL_RELEASE_REPORT.md` §8.
+> - Rollback target: `422b698`.
+
+### Final production acceptance (2026-12-26, commit `b85dbb5`, synthetic users only)
+
+| Check | Result |
+|---|---|
+| `/healthz`, `/readyz` | 200. `commit: b85dbb5`. Ready; uptime continuous through all checks. |
+| `pnpm smoke:mcp`, legacy and `auto` eras | pass, 23/23 each |
+| `pnpm smoke:backend` | PASS 11/11, including the lifecycle to DELIVERED, cross-user isolation and the idempotent replay. The first attempt stopped at step 9 with a client-side `fetch failed` while polling; the server did not restart (uptime kept rising, same commit), and the rerun passed. |
+| `pnpm smoke:genie` | pass, 7/7 (one real-model message) |
+| Targeted safety regression | 8/8 (3 model turns). Review order → typed "yes" places exactly one order. "is my order confirmed?" places nothing, and the old preview is then refused (409). "yes ਨਹੀਂ" places nothing. A dictated "yes" places nothing and shows the preview again. A stale budget approval from another conversation is asked again, with nothing ordered. A chat-stated peanut allergy is offered for saving, and the profile changes only on approval; then REST refuses a peanut dish (422 `ALLERGEN_CONFLICT`). |
 
 > **Status (M7B closed, 2026-12-26): commit `422b698` deployed.** `/healthz` reports `422b698` and `/readyz` is ready. The owner's targeted physical retests in Chrome passed (docs/M7_BONUS.md §B).
 >

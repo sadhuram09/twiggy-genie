@@ -2,7 +2,7 @@
 
 **Scope.** This release combines A1 closure, the A2 security audit and A3 competition compliance. The release candidate is the commit that adds this file; its hash and CI run are in `git log` and GitHub Actions. It builds on A1-FIX `40770b7`.
 
-**Not deployed.** Production runs `422b698` until the owner deploys. All testing used isolated local PostgreSQL databases and synthetic users. No production data was touched.
+**Deployed and accepted.** The owner deployed `b85dbb5` on 2026-12-26, and the production acceptance passed (§8). Application code is frozen. All testing used isolated local PostgreSQL databases and synthetic users. No production data was touched.
 
 ## 1. Findings and fixes
 
@@ -85,3 +85,17 @@ Deployment and rollback: `docs/DEPLOYMENT.md`, *Final release deployment*. There
 5. Dictate "yes" with a preview open: nothing is placed until **Confirm** is pressed.
 6. Get an over-budget approval card, change the quantity in the cart panel, then press Approve on the old card: you are asked again, with the new total.
 7. MCP Inspector CLI with an evaluation token: 8 tools listed.
+
+## 8. Production acceptance and code freeze (2026-12-26)
+
+The checks ran against `https://twiggy-genie-knj8.onrender.com`, which runs `b85dbb5`. Only synthetic evaluation users were used, and there were 4 model turns in total.
+
+| Check | Result |
+|---|---|
+| Health and readiness | `/healthz` reports `b85dbb5`; `/readyz` is ready (database 2 ms, catalogue ready) |
+| MCP smoke, legacy and `auto` protocol eras | 23/23 each |
+| Backend smoke (lifecycle to DELIVERED, isolation, replay) | 11/11 on the rerun. The first attempt hit a client-side `fetch failed` while polling, with no server restart. |
+| Genie smoke (1 real-model message) | 7/7 |
+| Targeted safety regression (3 model turns) | 8/8: a typed "yes" places once; a question, "yes ਨਹੀਂ" and a dictated "yes" place nothing; a stale budget approval is asked again; a chat allergy is saved only on approval and is then enforced by REST |
+
+**Code freeze.** No application code changes after `b85dbb5`. Later commits, if any, are documentation only.

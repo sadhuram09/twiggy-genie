@@ -27,7 +27,7 @@ Other clients are untested.
 - There is no uptime guarantee and no keep-alive pinging (see [DEPLOYMENT](docs/DEPLOYMENT.md)).
 - Orders and delivery are **simulated**.
 
-> **Project status: final release candidate, feature-frozen.** It adds the independent-audit fixes (A1), the security audit (A2) and the compliance check (A3): [docs/FINAL_RELEASE_REPORT.md](docs/FINAL_RELEASE_REPORT.md). Until the owner deploys it, production runs commit `422b698` with a least-privilege database role at runtime. M7B is closed: the deployment was verified on 2026-12-26 and the owner's physical voice retests in Chrome passed (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/M7_BONUS.md](docs/M7_BONUS.md) §B). Implemented and tested:
+> **Project status: final release candidate, feature-frozen.** It adds the independent-audit fixes (A1), the security audit (A2) and the compliance check (A3): [docs/FINAL_RELEASE_REPORT.md](docs/FINAL_RELEASE_REPORT.md). Production runs commit `b85dbb5` (deployed and accepted on 2026-12-26) with a least-privilege database role at runtime, and the application code is frozen. M7B is closed: the deployment was verified on 2026-12-26 and the owner's physical voice retests in Chrome passed (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/M7_BONUS.md](docs/M7_BONUS.md) §B). Implemented and tested:
 > - the commerce backend
 > - the eight-tool MCP server
 > - the Genie agent, with a Gemini → Groq model chain
