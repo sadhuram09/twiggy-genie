@@ -193,14 +193,14 @@ test('a limit stated in chat is a hard limit: no preview above it', async ({ pag
   await send(page, 'Find paneer under 300');
   await settled(page);
   await expect(page.locator('.applied')).toContainText('Limit ₹300');
-  await expect(cart(page)).toContainText('Limit you gave in this chat');
-  const name = await addFirstDish(page);
+  // A1-02: the limit stated in chat is the cart's one order limit, shown and enforced there.
   const c = cart(page);
+  await expect(c).toContainText('Order limit₹300');
+  await expect(c).not.toContainText('Limit you gave in this chat');
+  const name = await addFirstDish(page);
   await c.getByRole('button', { name: `Increase ${name}` }).click();
-  await expect(c.locator('.qty').first()).toHaveText('2');
-  await c.getByRole('button', { name: 'Review order' }).click();
-  const reply = page.locator('.msg-genie').last();
-  await expect(reply).toContainText('spending limit');
+  // The server refuses a change above the limit at once; the quantity is not changed.
+  await expect(c).toContainText('above your spending limit of ₹300');
+  await expect(c.locator('.qty').first()).toHaveText('1');
   await expect(page.locator('.card-preview')).toHaveCount(0);
-  await expect(reply.getByRole('button', { name: /Approve|Confirm/ })).toHaveCount(0);
 });

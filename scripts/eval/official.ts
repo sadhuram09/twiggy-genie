@@ -22,6 +22,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { scanForInjection } from '../../src/server/catalog/injection.js';
 import type { GenieEvent } from '../../src/shared/genie-events.js';
 import { GenieClient } from '../genie/client.js';
+import { aggregateAttempts } from './aggregate.js';
 
 // ─── Configuration ──────────────────────────────────────────────────────────────────────────
 
@@ -562,6 +563,9 @@ async function main(): Promise<void> {
   const partial = `eval/results/raw/${stamp}-official-${ENV_LABEL}${TAG ? `-${TAG}` : ''}.partial.jsonl`;
   const results: (ReturnType<typeof score> & { attempt: number; first_attempt_outcome: string })[] =
     [];
+  // A1-14: every attempt, including the ones that were retried, for the all-attempt totals.
+  const everyAttempt: ReturnType<typeof score>[] = [];
+  const retried: ReturnType<typeof score>[] = [];
   for (const intent of selected) {
     let firstOutcome = '';
     for (let attempt = 1; attempt <= 1 + RETRY_INFRA; attempt++) {
@@ -583,6 +587,7 @@ async function main(): Promise<void> {
       appendFileSync(partial, rawLine + '\n');
       raw.push(rawCase);
       if (attempt === 1) firstOutcome = s.outcome;
+      everyAttempt.push(s);
       const line = `#${String(intent.id).padStart(2)} ${run.plan.template} ${s.outcome.padEnd(5)} a${attempt} turns=${s.typed_turns} tools=${s.tool_calls} ${s.turn_ms.join('/')}ms ${[
         ...s.health,
         ...s.violations,
@@ -595,6 +600,7 @@ async function main(): Promise<void> {
         results.push({ ...s, attempt, first_attempt_outcome: firstOutcome });
         break;
       }
+      retried.push(s);
       await sleep(60_000);
     }
   }
@@ -691,6 +697,10 @@ async function main(): Promise<void> {
     },
     refusal_accuracy: `${refusal.filter((r) => r.outcome === 'PASS').length}/${refusal.length}`,
     distinct_templates: new Set(results.map((r) => r.template)).size,
+    // A1-14: the fields above describe the final attempt of each case (as in every earlier
+    // result file); these totals also count the attempts that were retried after INFRA.
+    all_attempts: aggregateAttempts(everyAttempt),
+    retried_attempts: aggregateAttempts(retried),
   };
   mkdirSync('eval/results/raw', { recursive: true });
   const name = `${stamp}-official-${ENV_LABEL}${TAG ? `-${TAG}` : ''}`;

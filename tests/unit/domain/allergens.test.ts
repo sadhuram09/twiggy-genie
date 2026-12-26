@@ -175,3 +175,25 @@ describe('checkAllergens', () => {
     expect(mergeAllergens(base, [])).toBe(base);
   });
 });
+
+describe('common spellings map to the recorded token (A1-13)', () => {
+  it.each([
+    ['soya bean', ['soy']],
+    ['Shell fish', ['shellfish']],
+    ['crustaceans', ['shellfish']],
+    ['cashew nuts', ['tree_nut']],
+    ['gluten-free', ['gluten']],
+    ['dairy free', ['dairy']],
+    ['nut-free', ['peanut', 'tree_nut']],
+  ])('%j → %j (no longer unverifiable)', (term, tracked) => {
+    const n = normalizeAllergens([term]);
+    expect(n.tracked).toEqual(tracked);
+    expect(n.untracked).toEqual([]);
+  });
+
+  it('"sesame seeds" is the untracked sesame allergen (still unverifiable, still blocks)', () => {
+    expect(
+      normalizeAllergens(['sesame seeds']).untracked.map((u) => [u.term, u.recognised]),
+    ).toEqual([['sesame', true]]);
+  });
+});

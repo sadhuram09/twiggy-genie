@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { AllergenFact } from '../../src/server/genie/allergen-claims.js';
 import {
+  AllergenClaimGate,
   allergenCorrection,
   collectAllergenFacts,
   deniedAllergens,
@@ -66,6 +67,63 @@ describe('allergen claims in model replies (M7B V-002)', () => {
     );
     expect(into.get('kadai paneer (combo)')?.allergens).toEqual(['dairy']);
     expect(into.get('dal tadka')?.allergens).toEqual([]);
+  });
+});
+
+describe('allergen claims keyed by dish id, in Hindi, and before output (A1-05)', () => {
+  const collect = (data: unknown) => {
+    const into = new Map<string, AllergenFact>();
+    collectAllergenFacts(data, into);
+    return into;
+  };
+  // Two restaurants sell a dish with the same name; only one records dairy.
+  const TWO = {
+    results: [
+      { matching_dishes: [{ id: 'D1001', name: 'Paneer Roll', recorded_allergens: ['dairy'] }] },
+      { matching_dishes: [{ id: 'D2002', name: 'Paneer Roll', recorded_allergens: [] }] },
+    ],
+  };
+
+  it('two dishes with the same name are both kept; a denial is corrected if either records it', () => {
+    const facts = collect(TWO);
+    expect([...facts.keys()].sort()).toEqual(['D1001', 'D2002']);
+    expect(allergenCorrection('Paneer Roll: no recorded dairy.', facts)).toMatch(
+      /Paneer Roll \[D1001\]: dairy/,
+    );
+  });
+
+  it('recognises Hindi allergen denials', () => {
+    expect(deniedAllergens('इसमें डेयरी नहीं है')).toEqual(['dairy']);
+    expect(deniedAllergens('बिना दूध के बना है')).toEqual(['dairy']);
+    expect(deniedAllergens('यह मूंगफली-मुक्त है')).toEqual(['peanut']);
+    expect(deniedAllergens('इसमें दर्ज एलर्जेन: डेयरी')).toEqual([]);
+  });
+
+  const run = (chunks: string[], facts: Map<string, AllergenFact>, lang = 'en' as const) => {
+    const gate = new AllergenClaimGate(() => facts, lang);
+    return chunks.map((c) => gate.push(c)).join('') + gate.flush();
+  };
+
+  it('a contradicted denial never reaches the output, even split across chunks', () => {
+    const facts = collect(TWO);
+    const out = run(['Here it is. Paneer Roll has no rec', 'orded dairy. Enjoy!'], facts);
+    expect(out).not.toMatch(/no recorded dairy/);
+    expect(out).toMatch(
+      /^Here it is\. \(Correction from the catalogue, recorded allergens: Paneer Roll \[D1001\]: dairy/,
+    );
+    expect(out).toMatch(/Enjoy!$/);
+  });
+
+  it('an unchecked denial is replaced by a fixed caveat; a backed one and questions pass', () => {
+    const dal = collect({ dishes: [{ id: 'D3003', name: 'Dal Tadka', recorded_allergens: [] }] });
+    expect(run(['These are all dairy-free.\n', 'Pick one.'], dal)).toBe(
+      "(An allergen statement Genie couldn't check against the catalogue was removed. Each dish card shows its recorded allergens; a missing record is not a guarantee.)\nPick one.",
+    );
+    expect(run(['Dal Tadka: no recorded dairy.'], dal)).toBe('Dal Tadka: no recorded dairy.');
+    expect(run(['Do you want something dairy-free?'], dal)).toBe(
+      'Do you want something dairy-free?',
+    );
+    expect(run(['इसमें डेयरी नहीं है।'], dal, 'hindi' as never)).toMatch(/^\(एक एलर्जेन कथन हटाया गया/);
   });
 });
 

@@ -111,6 +111,26 @@ const ALIASES: Readonly<Record<string, readonly AllergenToken[]>> = {
   eggs: ['egg'],
   anda: ['egg'],
   ande: ['egg'],
+  // A1-13: common multi-word and "-free" spellings, which were unrecognised (and so blocked
+  // every dish as unverifiable). Each maps to the same recorded token the plain word does.
+  soy_bean: ['soy'],
+  soy_beans: ['soy'],
+  soya_bean: ['soy'],
+  soya_beans: ['soy'],
+  shell_fish: ['shellfish'],
+  crustacean: ['shellfish'],
+  crustaceans: ['shellfish'],
+  cashew_nut: ['tree_nut'],
+  cashew_nuts: ['tree_nut'],
+  dairy_free: ['dairy'],
+  lactose_free: ['dairy'],
+  milk_free: ['dairy'],
+  gluten_free: ['gluten'],
+  wheat_free: ['gluten'],
+  egg_free: ['egg'],
+  soy_free: ['soy'],
+  peanut_free: ['peanut'],
+  nut_free: ['peanut', 'tree_nut'],
 };
 
 /** Allergens the dataset does not record, with reviewed dish-name keywords. */
@@ -141,6 +161,8 @@ const UNTRACKED_ALIASES: Readonly<Record<string, string>> = {
   fish: 'fish',
   seafood: 'fish',
   sesame: 'sesame',
+  sesame_seed: 'sesame',
+  sesame_seeds: 'sesame',
   til: 'sesame',
   mustard: 'mustard',
 };

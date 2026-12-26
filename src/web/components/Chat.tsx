@@ -236,7 +236,27 @@ export function Chat({
       setStatus('Genie replied.');
     } catch (err) {
       const e = err instanceof ApiError ? err : new ApiError(0, 'NETWORK', 'Connection problem.');
-      if (!started) {
+      // A1-06: a dropped connection before any event does not prove the message was not
+      // processed. Ask the server before offering a one-click resend of the same message.
+      const reached =
+        !started && id && TRANSPORT.has(e.code) ? await messageReached(id, message) : false;
+      if (!started && reached !== false) {
+        void onCartChanged();
+        void syncState(id);
+        patchLast((t) => ({
+          ...t,
+          streaming: false,
+          errors: [
+            {
+              code: reached ? 'RECEIVED_NO_REPLY' : 'DELIVERY_UNKNOWN',
+              message: reached
+                ? 'Genie received this message, but the connection dropped before the reply arrived. Open this conversation again to see what happened; your cart shows the current state.'
+                : "The connection dropped and it isn't known whether Genie received this message. Check your cart and this conversation before sending it again.",
+              recoverable: false,
+            },
+          ],
+        }));
+      } else if (!started) {
         // Nothing reached Genie: safe to offer a retry of the same message.
         setTurns((list) => {
           const copy = list.slice(0, -1);
@@ -611,6 +631,23 @@ export function Chat({
       </p>
     </section>
   );
+}
+
+/** Failures where the request may have reached the server although no event came back. */
+const TRANSPORT = new Set(['NETWORK', 'HTTP_502', 'HTTP_503', 'HTTP_504']);
+
+/**
+ * Whether the server stored this message as the conversation's latest user message: true,
+ * false, or null when that cannot be checked. A repeated identical message reads as received,
+ * which only withholds the one-click resend (the safe direction).
+ */
+async function messageReached(conversationId: string, text: string): Promise<boolean | null> {
+  const d = await api<ConversationDetail>('GET', `/genie/conversations/${conversationId}`).catch(
+    () => null,
+  );
+  if (!d) return null;
+  const last = [...d.messages].reverse().find((m) => m.role === 'user');
+  return last?.content === text;
 }
 
 const RETRYABLE = new Set([

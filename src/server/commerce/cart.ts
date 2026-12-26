@@ -253,11 +253,27 @@ export class CartService {
     return toCartDto(shopper, await assessCart(orm, shopper, cart ?? null, { lock: false }));
   }
 
-  async mutate(userId: string, input: CartMutation): Promise<CartChangeDto> {
+  async mutate(
+    userId: string,
+    input: CartMutation,
+    /**
+     * A1-07, trusted callers only (not in any request schema): apply the change only if the cart
+     * is still at this version, checked under the cart's row lock, so an approval given for one
+     * cart can never change a different one.
+     */
+    opts: { expectedVersion?: number } = {},
+  ): Promise<CartChangeDto> {
     const now = this.deps.clock();
     return withTx(this.deps.db, async (tx) => {
       const shopper = await loadShopper(tx, userId, 'share');
       const cart = await getOrCreateCartForUpdate(tx, userId, now);
+      if (opts.expectedVersion !== undefined && cart.version !== opts.expectedVersion) {
+        throw new DomainError(
+          'PREVIEW_STALE',
+          'The cart changed after this was asked, so nothing was changed.',
+          { expected_version: opts.expectedVersion, cart_version: cart.version },
+        );
+      }
       const current = new Map(
         (await readCartLines(tx, cart.id)).map((l) => [l.dishId, l.quantity]),
       );

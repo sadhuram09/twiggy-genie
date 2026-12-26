@@ -49,6 +49,8 @@ export interface LockedConversation {
   state: GenieState;
   stateVersion: number;
   nextSeq: number;
+  /** A1-08: the lease this turn holds; release() clears the lock only while it still is ours. */
+  leaseUntil: Date;
 }
 
 const iso = (d: Date | string) => (d instanceof Date ? d.toISOString() : new Date(d).toISOString());
@@ -169,7 +171,7 @@ export class ConversationStore {
       .from(genieMessages)
       .where(eq(genieMessages.conversationId, id));
     if (max >= MAX_MESSAGES_PER_CONVERSATION - 1) {
-      await this.release(userId, id);
+      await this.release(userId, id, until);
       throw new DomainError(
         'CONVERSATION_FULL',
         'This conversation is full; start a new conversation to continue',
@@ -181,14 +183,25 @@ export class ConversationStore {
       state: readState(row.state),
       stateVersion: row.stateVersion,
       nextSeq: max + 1,
+      leaseUntil: until,
     };
   }
 
-  async release(userId: string, id: string): Promise<void> {
+  /**
+   * Releases the turn lock. With `lease`, only if the lock is still the one this turn took: a
+   * turn that outlived its lease never frees a lock a later turn now holds (A1-08).
+   */
+  async release(userId: string, id: string, lease?: Date): Promise<void> {
     await this.db.orm
       .update(genieConversations)
       .set({ busyUntil: null })
-      .where(and(eq(genieConversations.id, id), eq(genieConversations.userId, userId)));
+      .where(
+        and(
+          eq(genieConversations.id, id),
+          eq(genieConversations.userId, userId),
+          ...(lease ? [eq(genieConversations.busyUntil, lease)] : []),
+        ),
+      );
   }
 
   /** Model-visible context: the most recent messages, oldest first. */

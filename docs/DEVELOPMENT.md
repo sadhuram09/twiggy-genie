@@ -152,6 +152,7 @@ BASE_URL=http://127.0.0.1:3000 pnpm smoke:genie      # no LLM needed
 | `GENIE_FALLBACK_MODEL` | unset | Same-provider model tried once when the primary returns 429/503 before any text or tool call |
 | `GENIE_MCP_URL` | `http://127.0.0.1:$PORT/mcp` | MCP endpoint Genie connects to |
 | `GENIE_MAX_STEPS` / `GENIE_MAX_OUTPUT_TOKENS` / `GENIE_TURN_TIMEOUT_MS` | 8 / 1024 / 45000 | Per-turn bounds |
+| `GENIE_MAX_CONCURRENT_TURNS` | 8 | Model turns running at once in the process; beyond it a recoverable "busy" reply (A1-09) |
 | `GENIE_TURNS_PER_HOUR` | 60 | Per-user turn rate limit |
 | `GENIE_RETENTION_DAYS` | 30 | Conversation retention |
 | `AUTH_HASH_CONCURRENCY` | 2 | Concurrent scrypt derivations (≈128 MiB each); 1 on 512 MB hosts |

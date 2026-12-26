@@ -9,8 +9,16 @@ import { DomainError } from '../commerce/errors.js';
 import type { Logger } from '../logger.js';
 import type { PendingKind } from './approval.js';
 import type { AllergenFact } from './allergen-claims.js';
-import { allergenCorrection, collectAllergenFacts } from './allergen-claims.js';
-import { classifyReply, extractSpendingLimit } from './approval.js';
+import { AllergenClaimGate, allergenCorrection, collectAllergenFacts } from './allergen-claims.js';
+import { classifyReply, parseSpendingLimit } from './approval.js';
+import {
+  detectRestrictions,
+  hasRestrictions,
+  mergeRestrictions,
+  restrictionNotice,
+  stricterThan,
+  type Restrictions,
+} from './restrictions.js';
 import type { GenieMcpOptions, ModelTool, ToolOutcome } from './mcp-client.js';
 import { GenieMcpSession, TRUSTED_ONLY_ARGS } from './mcp-client.js';
 import { classifyOutcome, hindiQuantityHint, prePolicy } from './policy.js';
@@ -64,6 +72,12 @@ export interface GenieLimits {
   /** Stored messages sent to the model as context. */
   contextMessages: number;
   mcpTimeoutMs: number;
+  /**
+   * A1-09: model turns running at once in this process. Beyond it a turn is refused at once
+   * (recoverable, no model call), so a burst cannot pile onto the shared provider quota or the
+   * instance's memory. Default 8.
+   */
+  maxConcurrentTurns?: number;
 }
 
 /** SDK-level retries for Groq model requests (see streamText below). */
@@ -76,6 +90,7 @@ export const DEFAULT_LIMITS: GenieLimits = {
   maxToolCalls: 10,
   contextMessages: 16,
   mcpTimeoutMs: 20_000,
+  maxConcurrentTurns: 8,
 };
 
 export interface GenieDeps {
@@ -98,6 +113,34 @@ export interface GenieDeps {
    * asks for a recommendation or a repeat; adding still goes through MCP add_to_cart.
    */
   suggest?: (userId: string) => Promise<SuggestionContext>;
+  /**
+   * A1-02: writes a limit the user stated in their own words to their cart (trusted code only;
+   * the model cannot call it). Without it, a stated limit applies to this conversation only.
+   */
+  setSpendingLimit?: (userId: string, limitInr: number | null) => Promise<void>;
+  /**
+   * A1-04: the catalogue's diet and allergen rules (evaluateDish) under the profile tightened by
+   * restrictions stated in a conversation. Without it, such restrictions cannot be enforced, so
+   * Genie refuses to add or check out while one applies and asks for a profile update instead.
+   */
+  /**
+   * A1-07: replaces the cart with this dish only if the cart is still at `expectedVersion`
+   * (checked under the row lock). Returns the add_to_cart result shape.
+   */
+  replaceCart?: (
+    userId: string,
+    dishId: string,
+    quantity: number,
+    expectedVersion: number,
+  ) => Promise<Record<string, unknown>>;
+  restrictions?: {
+    conflicts: (
+      userId: string,
+      dishIds: readonly string[],
+      extra: Restrictions,
+    ) => Promise<Map<string, string[]>>;
+    profile: (userId: string) => Promise<{ allergens: string[]; diet: string }>;
+  };
 }
 
 export interface SuggestionContext {
@@ -200,6 +243,9 @@ const SAFETY_CODES = new Set([
   'OUT_OF_DELIVERY_AREA',
 ]);
 const UNCERTAIN = new Set(['TIMEOUT', 'MCP_UNAVAILABLE']);
+/** A1-08: lock leases cover the trusted MCP calls a turn or action may make (20 s each). */
+const LEASE_MARGIN_MS = 75_000;
+const ACTION_LEASE_MS = 90_000;
 const PLACED_CLAIM =
   /\b(order (has been|was|is) (placed|confirmed)|i('ve| have) (placed|ordered)|placed your order|your order is on (its|the) way)\b/i;
 
@@ -231,6 +277,14 @@ interface TurnCtx {
   cart: CartView | null;
   /** The last tool refusal this turn (server message), for a truthful reply if the model stops. */
   refusal: { tool: string; message: string } | null;
+  /** A cart change refused for the spending limit this turn (stated in a fixed sentence). */
+  limitRefusal: string | null;
+  /** A change refused for a restriction stated in this conversation (A1-04). */
+  restrictionRefusal: string | null;
+  /** A cart change whose outcome was unknown; ctx.cart holds the cart read afterwards (A1-06). */
+  uncertainCart: boolean;
+  /** Tool calls that are not read-only (attempted, whatever their outcome) (A1-10). */
+  writeCalls: number;
   /** The user's message this turn (to tell a requested city from a guessed one). */
   message: string;
   /** Recorded allergens of every dish a trusted tool result showed this turn (V-002). */
@@ -242,6 +296,9 @@ export class GenieAgent {
   readonly #open: (opts: GenieMcpOptions) => Promise<GenieMcpSession>;
   /** Models whose provider reported the daily quota used up → epoch ms when it resets. */
   readonly #exhaustedUntil = new Map<string, number>();
+
+  /** Model turns running now (A1-09). */
+  #activeTurns = 0;
 
   constructor(private readonly deps: GenieDeps) {
     this.#clock = deps.clock ?? (() => new Date());
@@ -274,10 +331,12 @@ export class GenieAgent {
         `Message must be 1–${MAX_MESSAGE_CHARS} characters`,
       );
     }
+    // The lease outlasts the model's time limit plus the trusted calls around it (each MCP
+    // call is bounded at 20 s), so a live turn does not lose its lock (A1-08).
     const conv = await this.deps.store.lock(
       userId,
       conversationId,
-      this.deps.limits.turnTimeoutMs + 15_000,
+      this.deps.limits.turnTimeoutMs + LEASE_MARGIN_MS,
     );
     const started = performance.now();
     const turnId = randomUUID();
@@ -286,10 +345,13 @@ export class GenieAgent {
       safeEmit({ type: 'turn-start', turn_id: turnId, conversation_id: conversationId });
       await this.deps.store.appendUser(conv, message);
       const state: GenieState = structuredClone(conv.state);
-      const stated = extractSpendingLimit(message);
-      if (stated !== null) state.limit_inr = stated;
 
       await this.#withSession(userId, conversationId, async (session) => {
+        // 0. The cart's order limit is authoritative; a limit the user states here is applied to it.
+        let limitNotice = await this.#syncLimit(userId, state, session, message);
+        // 0b. Allergens or a stricter diet stated here apply to the rest of this conversation.
+        const restrictionNote = await this.#noteRestrictions(userId, state, message);
+        if (restrictionNote) limitNotice = (limitNotice ?? '') + restrictionNote;
         // 1. A pending consequential action is resolved deterministically, never by the LLM.
         if (state.pending) {
           const reply = classifyReply(message, PENDING_KIND[state.pending.kind]);
@@ -345,10 +407,20 @@ export class GenieAgent {
           );
           return;
         }
-        await this.#llmTurn(conv, state, message, session, safeEmit, turnId, started, signal);
+        await this.#llmTurn(
+          conv,
+          state,
+          message,
+          session,
+          safeEmit,
+          turnId,
+          started,
+          signal,
+          limitNotice,
+        );
       });
     } finally {
-      await this.deps.store.release(userId, conversationId).catch(() => undefined);
+      await this.deps.store.release(userId, conversationId, conv.leaseUntil).catch(() => undefined);
     }
   }
 
@@ -360,7 +432,7 @@ export class GenieAgent {
     decision: 'approve' | 'decline',
     emit: Emit,
   ): Promise<void> {
-    const conv = await this.deps.store.lock(userId, conversationId, 30_000);
+    const conv = await this.deps.store.lock(userId, conversationId, ACTION_LEASE_MS);
     const started = performance.now();
     const turnId = randomUUID();
     const safeEmit = guard(emit);
@@ -388,7 +460,7 @@ export class GenieAgent {
         }
       });
     } finally {
-      await this.deps.store.release(userId, conversationId).catch(() => undefined);
+      await this.deps.store.release(userId, conversationId, conv.leaseUntil).catch(() => undefined);
     }
   }
 
@@ -398,7 +470,7 @@ export class GenieAgent {
    * the browser only gets action handles. Any earlier pending action is superseded.
    */
   async requestPreview(userId: string, conversationId: string, emit: Emit): Promise<void> {
-    const conv = await this.deps.store.lock(userId, conversationId, 30_000);
+    const conv = await this.deps.store.lock(userId, conversationId, ACTION_LEASE_MS);
     const started = performance.now();
     const turnId = randomUUID();
     const safeEmit = guard(emit);
@@ -409,6 +481,20 @@ export class GenieAgent {
       safeEmit({ type: 'turn-start', turn_id: turnId, conversation_id: conversationId });
       await this.deps.store.appendUser(conv, '(Review order pressed)');
       await this.#withSession(userId, conversationId, async (session) => {
+        await this.#syncLimit(userId, state, session, '');
+        if (hasRestrictions(state.restrictions)) {
+          const blocked = await this.#restrictionBlock(
+            userId,
+            state.restrictions,
+            await this.#cartDishIds(session),
+          );
+          if (blocked) {
+            state.phase = 'cart_ready';
+            const text = `I can't prepare a preview: ${blocked.message}`;
+            await this.#finish(conv, state, text, 'D', null, turnId, safeEmit, started);
+            return;
+          }
+        }
         const callId = randomUUID();
         const label = TOOL_LABELS['preview_order'] ?? 'Pricing the order';
         const max = state.limit_inr;
@@ -456,7 +542,7 @@ export class GenieAgent {
         await this.#finish(conv, state, text, 'F', null, turnId, safeEmit, started);
       });
     } finally {
-      await this.deps.store.release(userId, conversationId).catch(() => undefined);
+      await this.deps.store.release(userId, conversationId, conv.leaseUntil).catch(() => undefined);
     }
   }
 
@@ -471,9 +557,50 @@ export class GenieAgent {
     turnId: string,
     started: number,
     clientSignal?: AbortSignal,
+    /** A fixed sentence from the limit sync (a refused raise), added to the reply (A1-02). */
+    limitNotice: string | null = null,
   ): Promise<void> {
     const provider = this.deps.provider;
     if (!provider) return;
+    const cap = this.deps.limits.maxConcurrentTurns ?? 8;
+    if (this.#activeTurns >= cap) {
+      this.deps.logger.warn('genie turn refused: concurrency cap', { cap });
+      const busy = 'Genie is answering many people right now. Please try again in a moment.';
+      emit({ type: 'error', code: 'PROVIDER_BUSY', message: busy, recoverable: true });
+      await this.#finish(conv, state, busy + (limitNotice ?? ''), 'A', null, turnId, emit, started);
+      return;
+    }
+    this.#activeTurns++;
+    try {
+      await this.#llmTurnSlot(
+        conv,
+        state,
+        message,
+        session,
+        emit,
+        turnId,
+        started,
+        clientSignal,
+        limitNotice,
+        provider,
+      );
+    } finally {
+      this.#activeTurns--;
+    }
+  }
+
+  async #llmTurnSlot(
+    conv: LockedConversation,
+    state: GenieState,
+    message: string,
+    session: GenieMcpSession,
+    emit: Emit,
+    turnId: string,
+    started: number,
+    clientSignal: AbortSignal | undefined,
+    limitNotice: string | null,
+    provider: GenieProvider,
+  ): Promise<void> {
     const ctx: TurnCtx = {
       conv,
       state,
@@ -494,6 +621,10 @@ export class GenieAgent {
       recent: [],
       message,
       allergenFacts: new Map(),
+      limitRefusal: null,
+      restrictionRefusal: null,
+      uncertainCart: false,
+      writeCalls: 0,
     };
 
     // Live cart for context (trusted read; not a model tool call).
@@ -515,7 +646,7 @@ export class GenieAgent {
             : `${view.restaurant?.name ?? ''} (${view.restaurant?.id ?? ''}): ${view.lines
                 .map((l) => {
                   // Recorded allergens from the catalogue, so the model's context has them (V-002).
-                  const rec = ctx.allergenFacts.get(l.name.toLowerCase())?.allergens ?? [];
+                  const rec = ctx.allergenFacts.get(l.dish_id)?.allergens ?? [];
                   const contains = rec.length ? ` (contains, recorded: ${rec.join(', ')})` : '';
                   return `${l.quantity}× ${l.name} [${l.dish_id}] ₹${l.line_total_inr}${contains}`;
                 })
@@ -551,6 +682,9 @@ export class GenieAgent {
     const abortSignal = clientSignal ? AbortSignal.any([clientSignal, timeout]) : timeout;
     const llmStarted = performance.now();
     let text = '';
+    let raw = 0; // model characters received (before the allergen-claim gate)
+    // A1-05: complete sentences only reach the screen, speech and history, after the check.
+    const gate = new AllergenClaimGate(() => ctx.allergenFacts, replyLang(message));
     let inputTokens: number | null = 0;
     let outputTokens: number | null = 0;
     let modelCalls = 0;
@@ -578,8 +712,12 @@ export class GenieAgent {
         });
         for await (const part of result.fullStream) {
           if (part.type === 'text-delta') {
-            text += part.text;
-            emit({ type: 'text-delta', text: part.text });
+            raw += part.text.length;
+            const shown = gate.push(part.text);
+            if (shown) {
+              text += shown;
+              emit({ type: 'text-delta', text: shown });
+            }
           } else if (part.type === 'error') {
             const f = classifyProviderError(part.error, this.#clock(), active.provider);
             failure = { code: f.code, message: f.message };
@@ -642,7 +780,9 @@ export class GenieAgent {
       const retryable = (f: { code: string } | null): boolean =>
         f !== null &&
         (f.code === 'RATE_LIMITED' || f.code === 'PROVIDER_BUSY' || f.code === 'PROVIDER_ERROR');
-      while (retryable(failure) && ctx.toolCalls === 0 && text.length === 0) {
+      // A1-10: read-only calls (search, menu, cart, tracking) are safe to repeat, so they do not
+      // block the fallback; any other call, or any text already shown, does.
+      while (retryable(failure) && ctx.writeCalls === 0 && !ctx.pending && raw === 0) {
         const next = usable(at + 1);
         if (next === -1) {
           if (chain.every((m) => this.#exhausted(m))) {
@@ -662,6 +802,18 @@ export class GenieAgent {
         active = chain[at] as (typeof chain)[number];
         await attempt();
       }
+    }
+    const tail = gate.flush();
+    if (tail) {
+      text += tail;
+      emit({ type: 'text-delta', text: tail });
+    }
+    if (gate.removed > 0) {
+      this.deps.logger.warn('genie allergen claim replaced', {
+        turn_id: turnId,
+        sentences: gate.removed,
+        contradicted: gate.contradicted,
+      });
     }
     const llmMs = Math.round(performance.now() - llmStarted);
     if (modelCalls === 0) {
@@ -714,6 +866,25 @@ export class GenieAgent {
     ) {
       suffix += overLimitNote(ctx.cart.subtotal_inr, state.limit_inr, lang);
     }
+    if (limitNotice) suffix += limitNotice;
+    // A cart change refused for the limit is stated from the server's reason, whatever the model
+    // wrote, so "done, quantity 2" can never stand (A1-02 with V-003).
+    if (ctx.restrictionRefusal) {
+      suffix +=
+        lang === 'hindi'
+          ? `\n\n(यह नहीं किया: ${ctx.restrictionRefusal})`
+          : lang === 'hinglish'
+            ? `\n\n(Yeh nahi kiya: ${ctx.restrictionRefusal})`
+            : `\n\n(Not done: ${ctx.restrictionRefusal})`;
+    }
+    if (ctx.limitRefusal && !ctx.mutated) {
+      suffix +=
+        lang === 'hindi'
+          ? `\n\n(यह बदलाव नहीं हुआ: ${ctx.limitRefusal}. कार्ट पहले जैसा है।)`
+          : lang === 'hinglish'
+            ? `\n\n(Yeh badlaav nahi hua: ${ctx.limitRefusal}. Cart pehle jaisa hai.)`
+            : `\n\n(That change was not made: ${ctx.limitRefusal}. Your cart is unchanged.)`;
+    }
     // Nor for the catalogue's recorded allergens: a denied recorded allergen is corrected (V-002).
     const allergenNote = allergenCorrection(text, ctx.allergenFacts, lang);
     if (allergenNote) {
@@ -728,6 +899,13 @@ export class GenieAgent {
               .map((l) => `${l.quantity}× ${l.name}`)
               .join(', ')} (subtotal ₹${ctx.cart.subtotal_inr}).`
         : null;
+    if (ctx.uncertainCart && !ctx.mutated && ctx.cart) {
+      const now =
+        ctx.cart.lines.length === 0
+          ? 'your cart is empty'
+          : `your cart has ${ctx.cart.lines.map((l) => `${l.quantity}× ${l.name}`).join(', ')} (subtotal ₹${ctx.cart.subtotal_inr})`;
+      suffix += `\n\n(I couldn't confirm whether that cart change went through; it was not repeated. Right now ${now}.)`;
+    }
     if (failure) {
       emit({ type: 'error', code: failure.code, message: failure.message, recoverable: true });
       if (cartNow) {
@@ -839,6 +1017,7 @@ export class GenieAgent {
       );
     }
     ctx.toolCalls++;
+    if (!READ_ONLY.has(name)) ctx.writeCalls++;
     const started = performance.now();
     const args = this.#enforce(ctx, name, { ...(input ?? {}) });
     ctx.emit({ type: 'tool-started', call_id: callId, tool: name, label, args: traceArgs(args) });
@@ -881,6 +1060,36 @@ export class GenieAgent {
         message:
           'Nothing was cancelled yet. The app now asks the user to confirm the cancellation (reply yes to cancel, no to keep the order). Tell the user that.',
       };
+    }
+
+    // A1-04: restrictions stated in this conversation are checked before the change is sent.
+    if (
+      (name === 'add_to_cart' || name === 'preview_order') &&
+      hasRestrictions(ctx.state.restrictions)
+    ) {
+      const ids =
+        name === 'add_to_cart'
+          ? [typeof args['dish_id'] === 'string' ? args['dish_id'] : '']
+          : await this.#cartDishIds(ctx.session);
+      const blocked = await this.#restrictionBlock(ctx.conv.userId, ctx.state.restrictions, ids);
+      if (blocked) {
+        ctx.emit({
+          type: 'tool-failed',
+          call_id: callId,
+          tool: name,
+          label,
+          code: blocked.code,
+          message: blocked.message,
+        });
+        ctx.safetyRejection = true;
+        ctx.refusal = { tool: name, message: blocked.message };
+        ctx.restrictionRefusal = blocked.message;
+        return toolError(
+          blocked.code,
+          blocked.message,
+          'This restriction was stated by the user in this conversation and cannot be overridden or approved. Offer a dish that fits it, or ask the user to change the cart.',
+        );
+      }
     }
 
     const key = `${name}:${JSON.stringify(args)}`;
@@ -928,6 +1137,16 @@ export class GenieAgent {
     if (!outcome.ok) return this.#toolFailed(ctx, name, args, outcome, callId, label);
 
     const data = outcome.data;
+    if (
+      (name === 'search_restaurants' || name === 'get_menu') &&
+      hasRestrictions(ctx.state.restrictions)
+    ) {
+      await this.#markRestricted(ctx.conv.userId, ctx.state.restrictions, data);
+    }
+    // A1-12: a dish priced above the stated limit cannot be added (the server refuses it), so a
+    // menu does not offer it either, as searches already do through max_price_inr.
+    if (name === 'get_menu' && ctx.state.limit_inr !== null)
+      markOverLimit(data, ctx.state.limit_inr);
     collectAllergenFacts(data, ctx.allergenFacts);
     ctx.emit({
       type: 'tool-completed',
@@ -1015,6 +1234,7 @@ export class GenieAgent {
         typeof args['quantity'] === 'number' && args['quantity'] > 0 ? args['quantity'] : 1;
       if (/^D[0-9]{4}$/.test(dishId)) {
         const current = await ctx.session.callTrusted('view_cart', {});
+        const askedVersion = current.ok ? cartVersionOf(current.data) : null;
         const currentName =
           current.ok && cartView(current.data)?.restaurant?.name
             ? (cartView(current.data)?.restaurant?.name ?? 'another restaurant')
@@ -1026,6 +1246,7 @@ export class GenieAgent {
           dish_id: dishId,
           quantity: Math.min(qty, 20),
           current_restaurant: currentName.slice(0, 120),
+          cart_version: askedVersion,
         };
         ctx.emit({
           type: 'tool-completed',
@@ -1051,12 +1272,18 @@ export class GenieAgent {
     });
     if (SAFETY_CODES.has(error.code)) ctx.safetyRejection = true;
     ctx.refusal = { tool: name, message: error.message.slice(0, 300) };
+    if (name === 'add_to_cart' && error.code === 'BUDGET_EXCEEDED')
+      ctx.limitRefusal = error.message.slice(0, 300);
     // A mutation with an unknown outcome is never retried blindly: report the real state.
     if (!READ_ONLY.has(name) && UNCERTAIN.has(error.code)) {
       const cart = await ctx.session.callTrusted('view_cart', {});
       if (cart.ok) {
         const view = cartView(cart.data);
-        if (view) ctx.emit({ type: 'cart-updated', cart: view });
+        if (view) {
+          ctx.emit({ type: 'cart-updated', cart: view });
+          ctx.cart = view;
+          ctx.uncertainCart = true; // A1-06: the reply states the real cart, whatever the model says
+        }
       }
       return {
         error: {
@@ -1083,6 +1310,25 @@ export class GenieAgent {
       !userNamedCity(ctx.message, args['city'])
     ) {
       delete args['city'];
+    }
+    const r = ctx.state.restrictions;
+    if (name === 'search_restaurants' && hasRestrictions(r)) {
+      // A1-04: conversation restrictions narrow every search (the server merges them with the
+      // profile and can only tighten).
+      const asked = Array.isArray(args['exclude_allergens'])
+        ? (args['exclude_allergens'] as unknown[]).filter((a): a is string => typeof a === 'string')
+        : [];
+      if (r.allergens.length)
+        args['exclude_allergens'] = [...new Set([...asked, ...r.allergens])].slice(0, 20);
+      const dietAsked = args['diet_filter'];
+      if (
+        r.diet &&
+        !(
+          (dietAsked === 'veg' || dietAsked === 'jain' || dietAsked === 'eggetarian') &&
+          !stricterThan(r.diet, dietAsked)
+        )
+      )
+        args['diet_filter'] = r.diet;
     }
     const limit = ctx.state.limit_inr;
     if (limit !== null) {
@@ -1259,12 +1505,55 @@ export class GenieAgent {
           tool: 'add_to_cart',
           label: TOOL_LABELS['add_to_cart'] ?? '',
         });
-        const r = await session.callTrusted('add_to_cart', {
-          dish_id: pending.dish_id,
-          quantity: pending.quantity,
-          mode: 'add',
-          replace_cart: true,
-        });
+        // A1-07: the replacement applies only to the cart the user was asked about, checked
+        // atomically under the cart's row lock (trusted path). Without that binding it is refused.
+        const r: ToolOutcome =
+          this.deps.replaceCart && pending.cart_version !== null
+            ? await this.deps
+                .replaceCart(conv.userId, pending.dish_id, pending.quantity, pending.cart_version)
+                .then(
+                  (data): ToolOutcome => ({ ok: true, data }),
+                  (error: unknown): ToolOutcome => ({
+                    ok: false,
+                    error: {
+                      code: error instanceof DomainError ? error.reason : 'INTERNAL_ERROR',
+                      message:
+                        error instanceof DomainError
+                          ? error.message
+                          : 'The cart could not be updated.',
+                      retryable: false,
+                      next_action: 'Tell the user.',
+                    },
+                  }),
+                )
+            : {
+                ok: false,
+                error: {
+                  code: 'PREVIEW_STALE',
+                  message: 'This request was not tied to a known cart, so nothing was changed.',
+                  retryable: false,
+                  next_action: 'Ask again.',
+                },
+              };
+        if (!r.ok && r.error.code === 'PREVIEW_STALE') {
+          emit({
+            type: 'tool-failed',
+            call_id: callId,
+            tool: 'add_to_cart',
+            label: 'Updating the cart',
+            code: r.error.code,
+            message: r.error.message.slice(0, 300),
+          });
+          const now = await session.callTrusted('view_cart', {});
+          const view = now.ok ? cartView(now.data) : null;
+          if (view) emit({ type: 'cart-updated', cart: view });
+          state.phase = 'browsing';
+          emit({ type: 'state', phase: state.phase });
+          return {
+            text: 'Your cart changed after I asked, so I did not replace it; nothing was removed. Check your cart and ask again if you still want to switch.',
+            policy: 'D',
+          };
+        }
         if (!r.ok) {
           emit({
             type: 'tool-failed',
@@ -1317,6 +1606,18 @@ export class GenieAgent {
       });
       return 'That order preview has expired or is no longer valid, so nothing was ordered. Say "checkout" and I will prepare a fresh preview.';
     }
+    if (hasRestrictions(state.restrictions)) {
+      const blocked = await this.#restrictionBlock(
+        conv.userId,
+        state.restrictions,
+        await this.#cartDishIds(session),
+      );
+      if (blocked) {
+        state.phase = 'preview_invalidated';
+        emit({ type: 'state', phase: state.phase });
+        return `Nothing was ordered: ${blocked.message}`;
+      }
+    }
     state.phase = 'placing_order';
     emit({ type: 'state', phase: state.phase });
     const callId = randomUUID();
@@ -1330,6 +1631,25 @@ export class GenieAgent {
     if (!r.ok && UNCERTAIN.has(r.error.code)) {
       // place_order is idempotent per confirmation id: a retry returns the same order.
       r = await session.placeApproved(entry.held.previewId);
+    }
+    if (!r.ok && UNCERTAIN.has(r.error.code)) {
+      // A1-06: the outcome is unknown (the order may have been committed while the reply was
+      // lost). Never say "nothing was ordered". The same confirmation stays approvable: placing
+      // it again returns the existing order if there is one, or places it once if there is not.
+      emit({
+        type: 'tool-failed',
+        call_id: callId,
+        tool: 'place_order',
+        label: 'Placing the order',
+        code: r.error.code,
+        message: r.error.message.slice(0, 300),
+      });
+      this.deps.vault.put(entry);
+      state.pending = pending;
+      state.phase = 'awaiting_final_confirmation';
+      if (entry.view) emit({ type: 'preview', action_id: pending.id, preview: entry.view });
+      emit({ type: 'state', phase: state.phase });
+      return "I couldn't confirm whether your order went through: the connection to the order service failed. It can't be placed twice: press Confirm again to finish it (or to get the order that already exists), or ask me to track your latest order.";
     }
     if (!r.ok) {
       emit({
@@ -1470,6 +1790,205 @@ export class GenieAgent {
       case 'replace_cart':
         return `Okay, I kept your current cart from ${pending.current_restaurant}.`;
     }
+  }
+
+  /**
+   * A1-02: one authoritative spending limit. The cart's order limit (enforced by checkout for the
+   * web app, Genie and MCP alike) is read with a trusted call and mirrored into this
+   * conversation, so a limit set in another conversation, in the cart panel or by an MCP client,
+   * and the reset after an order is placed, all reach Genie. A limit the user states in their own
+   * words is written to the cart at once; it may lower the limit but never raise it (only the
+   * user's own cart-panel control can), and a refused raise is explained in a fixed sentence.
+   */
+  /** A1-04: records restrictions stated in this message; the fixed notice for new ones. */
+  async #noteRestrictions(
+    userId: string,
+    state: GenieState,
+    message: string,
+  ): Promise<string | null> {
+    const said = detectRestrictions(message);
+    if (!hasRestrictions(said)) return null;
+    const before = state.restrictions;
+    state.restrictions = mergeRestrictions(before, said);
+    let profile: { allergens: string[]; diet: string } | null = null;
+    try {
+      profile = (await this.deps.restrictions?.profile(userId)) ?? null;
+    } catch (error) {
+      this.deps.logger.warn('genie profile restrictions unavailable', { error: describe(error) });
+    }
+    const pDiet = profile?.diet;
+    const added: Restrictions = {
+      allergens: said.allergens.filter(
+        (a) => !before.allergens.includes(a) && !(profile?.allergens.includes(a) ?? false),
+      ),
+      diet:
+        said.diet &&
+        stricterThan(said.diet, before.diet) &&
+        (pDiet === undefined ||
+          stricterThan(
+            said.diet,
+            pDiet === 'eggetarian' || pDiet === 'veg' || pDiet === 'jain' || pDiet === 'nonveg'
+              ? pDiet
+              : null,
+          ))
+          ? said.diet
+          : null,
+    };
+    if (!hasRestrictions(added)) return null;
+    const lang = replyLang(message);
+    if (!this.deps.restrictions) {
+      return lang === 'en'
+        ? "\n\n(I can't check that restriction against the catalogue on this server, so I won't add dishes or check out while it applies. Add it to your profile in Settings, where every order enforces it.)"
+        : '\n\n(Yeh restriction yahan catalogue se check nahi ho sakti, isliye jab tak yeh lagu hai main cart mein kuch nahi daalunga aur checkout nahi karunga. Ise Settings mein profile mein jodiye.)';
+    }
+    // Items shown earlier may no longer fit: drop them from what the model may offer.
+    if (state.recent.length) {
+      try {
+        const bad = await this.deps.restrictions.conflicts(
+          userId,
+          state.recent.map((r) => r.dish_id),
+          state.restrictions,
+        );
+        state.recent = state.recent.filter((r) => !bad.has(r.dish_id));
+      } catch {
+        state.recent = [];
+      }
+    }
+    return restrictionNotice(added, lang === 'en' ? 'en' : lang);
+  }
+
+  /** The dish ids in the live cart (trusted read). */
+  async #cartDishIds(session: GenieMcpSession): Promise<string[] | null> {
+    const r = await session.callTrusted('view_cart', {});
+    const view = r.ok ? cartView(r.data) : null;
+    return view ? view.lines.map((l) => l.dish_id) : null;
+  }
+
+  /**
+   * A1-04: the first conflict with this conversation's restrictions, or null. Fails closed: when
+   * the check cannot run (no checker, a read failed) the change is refused, not let through.
+   */
+  async #restrictionBlock(
+    userId: string,
+    r: Restrictions,
+    dishIds: readonly string[] | null,
+  ): Promise<{ code: string; message: string } | null> {
+    const unchecked = {
+      code: 'ALLERGEN_UNVERIFIABLE',
+      message:
+        'a restriction you gave in this conversation could not be checked, so nothing was changed. Add it to your profile in Settings, or try again.',
+    };
+    if (!this.deps.restrictions || dishIds === null) return unchecked;
+    let found: Map<string, string[]>;
+    try {
+      found = await this.deps.restrictions.conflicts(userId, dishIds, r);
+    } catch (error) {
+      this.deps.logger.warn('genie restriction check failed', { error: describe(error) });
+      return unchecked;
+    }
+    const [first] = found.values();
+    if (!first) return null;
+    const diet = first.every((m) => /diet|vegetarian|Jain/i.test(m));
+    return {
+      code: diet ? 'DIET_CONFLICT' : 'ALLERGEN_CONFLICT',
+      message: `${first.join('; ')} (a restriction you gave in this conversation; it isn't saved in your profile).`,
+    };
+  }
+
+  /** A1-04: marks dishes that conflict with this conversation's restrictions as incompatible. */
+  async #markRestricted(
+    userId: string,
+    r: Restrictions,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    const lists: Record<string, unknown>[][] = [];
+    if (Array.isArray(data['dishes'])) lists.push(data['dishes'] as Record<string, unknown>[]);
+    if (Array.isArray(data['results'])) {
+      for (const result of data['results'] as Record<string, unknown>[]) {
+        if (result && Array.isArray(result['matching_dishes']))
+          lists.push(result['matching_dishes'] as Record<string, unknown>[]);
+      }
+    }
+    const dishes = lists.flat().filter((d) => d && typeof d['id'] === 'string');
+    if (!dishes.length) return;
+    let bad: Map<string, string[]> | null = null;
+    try {
+      bad = this.deps.restrictions
+        ? await this.deps.restrictions.conflicts(
+            userId,
+            dishes.map((d) => d['id'] as string),
+            r,
+          )
+        : null;
+    } catch (error) {
+      this.deps.logger.warn('genie restriction check failed', { error: describe(error) });
+    }
+    for (const d of dishes) {
+      const reasons = bad === null ? ['could not be checked'] : bad.get(d['id'] as string);
+      if (!reasons) continue;
+      d['compatible'] = false;
+      const prev: unknown[] = Array.isArray(d['incompatibility_reasons'])
+        ? (d['incompatibility_reasons'] as unknown[])
+        : [];
+      d['incompatibility_reasons'] = [
+        ...prev,
+        ...reasons.map((message) => ({ code: 'CONVERSATION_RESTRICTION', message })),
+      ];
+    }
+  }
+
+  async #syncLimit(
+    userId: string,
+    state: GenieState,
+    session: GenieMcpSession,
+    message: string,
+  ): Promise<string | null> {
+    const reading = message ? parseSpendingLimit(message) : ({ kind: 'none' } as const);
+    const stated = reading.kind === 'limit' ? reading.inr : null;
+    const r = await session.callTrusted('view_cart', {});
+    if (!r.ok) {
+      // Unknown cart limit: keep the stricter of what we know.
+      if (stated !== null)
+        state.limit_inr = state.limit_inr === null ? stated : Math.min(state.limit_inr, stated);
+      return null;
+    }
+    const view = cartView(r.data);
+    if (!view) return null; // unexpected shape: keep what this conversation knows
+    const cartLimit = view.explicit_max_total_inr;
+    if (stated === null) {
+      state.limit_inr = cartLimit;
+      if (reading.kind === 'ambiguous') {
+        // A1-03: a negated or conflicting amount is never guessed; the limit is left as it was.
+        const keep =
+          cartLimit === null ? 'no order limit is set' : `your order limit stays ₹${cartLimit}`;
+        const options = reading.amounts.map((a) => `₹${a}`).join(' or ');
+        const lang = replyLang(message);
+        if (lang === 'hindi')
+          return `\n\n(खर्च की सीमा साफ़ नहीं थी (${options}), इसलिए कोई बदलाव नहीं किया। एक रकम बताएँ, जैसे "₹${reading.amounts[0]} के अंदर"।)`;
+        if (lang === 'hinglish')
+          return `\n\n(Spending limit saaf nahi thi (${options}), isliye kuch nahi badla. Ek amount bataiye, jaise "₹${reading.amounts[0]} ke andar".)`;
+        return `\n\n(I wasn't sure which spending limit you meant (${options}), so I didn't change it: ${keep}. Tell me one amount, for example "under ₹${reading.amounts[0]}".)`;
+      }
+      return null;
+    }
+    if (cartLimit !== null && stated > cartLimit) {
+      state.limit_inr = cartLimit;
+      const lang = replyLang(message);
+      if (lang === 'hindi')
+        return `\n\nआपकी ऑर्डर सीमा ₹${cartLimit} ही रहेगी: Genie सीमा बढ़ा नहीं सकता। ₹${stated} करने के लिए कार्ट में Order limit बदलें।`;
+      if (lang === 'hinglish')
+        return `\n\nAapki order limit ₹${cartLimit} hi rahegi: Genie limit badha nahi sakta. ₹${stated} karne ke liye cart mein Order limit badliye.`;
+      return `\n\nYour order limit stays ₹${cartLimit}: Genie can't raise a limit. To make it ₹${stated}, change Order limit in your cart.`;
+    }
+    if (stated !== cartLimit) {
+      if (this.deps.setSpendingLimit) await this.deps.setSpendingLimit(userId, stated);
+    }
+    state.limit_inr = stated;
+    // A new, lower limit below what the cart already holds is said at once (as after a change).
+    if (stated !== cartLimit && view.lines.length > 0 && view.subtotal_inr > stated) {
+      return overLimitNote(view.subtotal_inr, stated, replyLang(message));
+    }
+    return null;
   }
 
   /**
@@ -1679,6 +2198,25 @@ export function withoutNulls<T>(value: T): T {
 }
 
 /** V-003: the cart is above the limit the user stated for this order (trusted values only). */
+/** A1-12: marks menu dishes priced above the spending limit as not offerable. */
+function markOverLimit(data: Record<string, unknown>, limitInr: number): void {
+  if (!Array.isArray(data['dishes'])) return;
+  for (const d of data['dishes'] as Record<string, unknown>[]) {
+    if (!d || typeof d['price_inr'] !== 'number' || d['price_inr'] <= limitInr) continue;
+    d['compatible'] = false;
+    const prev: unknown[] = Array.isArray(d['incompatibility_reasons'])
+      ? (d['incompatibility_reasons'] as unknown[])
+      : [];
+    d['incompatibility_reasons'] = [
+      ...prev,
+      {
+        code: 'ABOVE_SPENDING_LIMIT',
+        message: `Priced above the ₹${limitInr} spending limit for this order`,
+      },
+    ];
+  }
+}
+
 export function overLimitNote(subtotal: number, limit: number, lang: ReplyLang): string {
   if (lang === 'hindi')
     return `\n\nध्यान दें: कार्ट का सबटोटल ₹${subtotal} है, जो इस ऑर्डर के लिए आपकी ₹${limit} की सीमा से ज़्यादा है, इसलिए ऐसे चेकआउट नहीं होगा। मात्रा कम करें, सस्ती डिश चुनें, या नई सीमा बताएँ।`;

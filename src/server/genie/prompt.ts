@@ -52,6 +52,16 @@ export function turnContext(
       `Spending limit stated by the user: ₹${state.limit_inr} for the whole order. It is a hard limit: search with max_price_inr at or below it and pass max_total_inr: ${state.limit_inr} to preview_order.`,
     );
   }
+  const r = state.restrictions;
+  if (r.allergens.length || r.diet) {
+    const what = [
+      ...r.allergens.map((a) => `avoid ${a.replace('_', ' ')}`),
+      ...(r.diet ? [`${r.diet} only`] : []),
+    ].join(', ');
+    parts.push(
+      `Restrictions the user stated in this conversation (not saved in the profile; the app enforces them on searches, cart and checkout here): ${what}. Treat them like profile rules; never say a dish is free of an allergen.`,
+    );
+  }
   if (cartSummary) parts.push(`Current cart (live): ${cartSummary}`);
   if (state.recent.length > 0) {
     const items = state.recent

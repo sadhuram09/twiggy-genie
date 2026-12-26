@@ -89,6 +89,8 @@ const EnvSchema = z
     GENIE_MAX_STEPS: z.coerce.number().int().min(1).max(12).default(8),
     GENIE_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(128).max(8_192).default(1_024),
     GENIE_TURN_TIMEOUT_MS: z.coerce.number().int().min(5_000).max(120_000).default(45_000),
+    /** A1-09: model turns running at once in this process (beyond it: a recoverable "busy"). */
+    GENIE_MAX_CONCURRENT_TURNS: z.coerce.number().int().min(1).max(64).default(8),
     /** Per-user Genie turns per hour (each turn may make several model calls). */
     GENIE_TURNS_PER_HOUR: z.coerce.number().int().min(1).max(1_000).default(60),
     GENIE_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(30),

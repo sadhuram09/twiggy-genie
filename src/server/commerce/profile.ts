@@ -104,6 +104,20 @@ export async function loadShopper(
       lng: addr.lng,
       simulated,
     };
+  } else if (addr && addr.city === city) {
+    // A1-11: a saved address without coordinates is still the delivery address (its label and
+    // text are kept); only the delivery-time estimate uses the assumed city centre.
+    const centre = await cityCentre(exec, city);
+    address = {
+      basis: 'city_centre_assumed',
+      address_id: addr.id,
+      label: addr.label,
+      line1: addr.line1,
+      city,
+      lat: centre.lat,
+      lng: centre.lng,
+      simulated: true,
+    };
   } else {
     const centre = await cityCentre(exec, city);
     address = {

@@ -211,6 +211,26 @@ Also observed in that session, with no change made: a Gemini 3.1 Flash-Lite turn
 - **Replacement spice level.** The conditional "haan lekin teekha kam" led the model to Paneer Butter Masala (D1206) at ₹231. The catalogue records spice level 1, against 4 for Kadai Paneer (Combo), D1216. The claim was true for this dish, but nothing enforces that a "less spicy" swap has a lower recorded spice level.
 - **English after Hindi.** An English follow-up got a Hindi reply, and in the same session English messages got Hinglish replies. This contradicts the documented policy ("English → English"). Cause: the per-turn language hint existed only for Hinglish and Hindi. Targeted fix: a clearly English message (three or more English words) now gets an English hint. Short replies such as "ok" or a dish name keep the conversation's language.
 
+### A1 independent source audit (2026-12-26, audited `57ce832`, fixed in A1-FIX)
+Genuine defects confirmed by reproduction. Full evidence, root causes and tests are in `docs/audits/A1_REPOSITORY_AUDIT.md`. None is deployed until the owner approves.
+- **F-017 (A1-01):** typed questions ("is my order confirmed", "yes 🤔") approved a pending order, and "place my order" approved a pending cancellation or cart replacement. Fix: approval specific to the action; questions, emoji and conditions are never approval.
+- **F-018 (A1-02, A1-03):** a limit stated in chat lived only in that conversation, so the cart, other conversations and MCP checkout did not see it. Hindi, spoken and conflicting amounts were misread. Fix: the cart order limit is the one limit. Chat can set or lower it, never raise it. Ambiguous amounts ask.
+- **F-019 (A1-04):** allergens and stricter diets said only in chat were protected only by the model. Fix: kept in the conversation's state and enforced there with the profile's rule engine. The reply discloses that this applies to this conversation only.
+- **F-020 (A1-05):** allergen facts were keyed by dish name, Hindi denials were missed, and a false denial streamed before its correction. Fix: facts keyed by dish id, Hindi patterns, and a sentence gate so an unchecked denial never reaches the screen or speech.
+- **F-021 (A1-06):** a committed order whose replies were both lost was reported as "Nothing was ordered", and the browser offered a blind resend after a dropped connection. Fix: the outcome is reported as unknown and the same confirmation is re-offered; the browser checks delivery first.
+- **F-022 (A1-07):** an approved cart replacement applied to a cart that had changed since the question. Fix: bound to the cart version, checked atomically.
+- **F-023 (A1-08 to A1-14):**
+  - a stale lock release
+  - no global turn cap
+  - no fallback after read-only calls
+  - a text address ignored
+  - menus not following the limit
+  - unrecognised allergen spellings
+  - eval summaries leaving out retried attempts
+
+  Each has a small fix; see the audit.
+- **Found during A1-FIX itself:** the real-model check showed the new restriction detection reading "is it dairy free?" as a restriction. It was fixed before commit and has a unit test.
+
 ### E-4: The Hinglish language check missed common words (evaluator bug, M7A)
 - Symptom: a reply such as "…se Rasmalai ₹151 … ya … mil jayega. Inme se kaunsa add karoon?" counted 0 Hinglish words (r3 case 212).
 - Fix: the word list in `scripts/eval/official.ts` was widened. Runs r1–r3 were rescored from their raw transcripts with the same list (see docs/M7_BONUS.md). Run r4 used the corrected runner.

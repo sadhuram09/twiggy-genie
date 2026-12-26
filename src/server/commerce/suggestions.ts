@@ -6,8 +6,10 @@ import type { Catalog } from '../domain/catalog.js';
 import { estimateEta } from '../domain/eta.js';
 import type { DishSummaryDto, RestaurantSummaryDto } from '../domain/projections.js';
 import { safeText, toDishSummary, toRestaurantSummary } from '../domain/projections.js';
+import { mergeAllergens } from '../domain/allergens.js';
+import { stricterDiet } from '../domain/diet.js';
 import { evaluateDish } from '../domain/safety.js';
-import type { City, Cuisine, Dish, Restaurant } from '../domain/types.js';
+import type { City, Cuisine, Diet, Dish, Restaurant } from '../domain/types.js';
 import type { CommerceDeps } from './context.js';
 import { DomainError } from './errors.js';
 import type { MenuService } from './menu.js';
@@ -129,6 +131,49 @@ export class SuggestionService {
     private readonly catalog: { current(): Catalog },
     private readonly menus: MenuService,
   ) {}
+
+  /**
+   * A1-04: diet and allergen conflicts for these dishes under the profile tightened by
+   * restrictions stated in a Genie conversation (they can only add). Same rules as search, cart
+   * and checkout (evaluateDish): recorded allergens, egg veg_type, name keywords, and
+   * ALLERGEN_UNVERIFIABLE for allergens the catalogue does not record. An unknown dish conflicts.
+   */
+  async restrictionConflicts(
+    userId: string,
+    dishIds: readonly string[],
+    extra: { allergens: readonly string[]; diet: Diet | null },
+  ): Promise<Map<string, string[]>> {
+    const shopper = await loadShopper(this.deps.db.orm, userId, null);
+    const profile = {
+      ...shopper.profile,
+      diet: extra.diet ? stricterDiet(shopper.profile.diet, extra.diet) : shopper.profile.diet,
+      allergens: mergeAllergens(shopper.profile.allergens, extra.allergens),
+    };
+    const catalog = this.#catalog();
+    const out = new Map<string, string[]>();
+    for (const id of new Set(dishIds)) {
+      const dish = catalog.dishes.get(id);
+      const restaurant = dish ? catalog.restaurants.get(dish.restaurantId) : undefined;
+      const reasons = evaluateDish(profile, dish, restaurant, id)
+        .violations.filter((v) =>
+          ['DIET_CONFLICT', 'ALLERGEN_CONFLICT', 'ALLERGEN_UNVERIFIABLE', 'NOT_FOUND'].includes(
+            v.code,
+          ),
+        )
+        .map((v) => v.message);
+      if (reasons.length) out.set(id, reasons);
+    }
+    return out;
+  }
+
+  /** A1-04: the profile's own allergen terms and diet (to tell what a conversation adds). */
+  async profileRestrictions(userId: string): Promise<{ allergens: string[]; diet: Diet }> {
+    const { profile } = await loadShopper(this.deps.db.orm, userId, null);
+    return {
+      allergens: [...profile.allergens.tracked, ...profile.allergens.untracked.map((u) => u.term)],
+      diet: profile.diet,
+    };
+  }
 
   /** Time-of-day picks for the user's city, through the same search as every other path. */
   async forTime(userId: string): Promise<TimeSuggestionsDto> {

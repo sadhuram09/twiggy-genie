@@ -88,3 +88,18 @@ test('isolation: a second guest sees none of the first guest’s data', async ({
   await expect(b.locator('.cart-empty')).toBeVisible();
   await expect(b.locator('.conv-list a')).toHaveCount(0);
 });
+
+test('a connection dropped after Genie took the message offers no blind resend (A1-06)', async ({
+  page,
+}) => {
+  await quickStart(page);
+  // The request reaches the server and is processed; the browser only sees a reset connection.
+  await page.route('**/api/genie/conversations/*/messages', async (route) => {
+    await route.fetch().catch(() => undefined);
+    await route.abort('connectionreset');
+  });
+  await send(page, 'show me something light');
+  const notice = page.locator('.msg-genie').last().locator('.notice');
+  await expect(notice).toContainText('Genie received this message');
+  await expect(notice.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+});

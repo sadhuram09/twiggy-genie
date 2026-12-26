@@ -45,6 +45,8 @@ export const PendingAction = z.discriminatedUnion('kind', [
     dish_id: z.string().regex(/^D[0-9]{4}$/),
     quantity: z.number().int().min(1).max(20),
     current_restaurant: z.string().max(120),
+    /** A1-07: the cart version the user was asked about; the replace applies only to it. */
+    cart_version: z.number().int().nullable().default(null),
   }),
 ]);
 export type PendingAction = z.infer<typeof PendingAction>;
@@ -68,6 +70,16 @@ export const GenieState = z.object({
   cart_version: z.number().int().nullable(),
   /** The one clarifying question Genie asked last turn, if it is still open. */
   clarification: z.string().max(400).nullable(),
+  /**
+   * A1-04: allergens and a stricter diet the user stated in this conversation but has not saved
+   * in their profile. Only ever added to; enforced by Genie's trusted code (see restrictions.ts).
+   */
+  restrictions: z
+    .object({
+      allergens: z.array(z.string().max(40)).max(20),
+      diet: z.enum(['eggetarian', 'veg', 'jain']).nullable(),
+    })
+    .default({ allergens: [], diet: null }),
 });
 export type GenieState = z.infer<typeof GenieState>;
 
@@ -80,6 +92,7 @@ export function initialState(): GenieState {
     last_order_id: null,
     cart_version: null,
     clarification: null,
+    restrictions: { allergens: [], diet: null },
   };
 }
 

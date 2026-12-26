@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import { GenieEvent } from '../../src/shared/genie-events.js';
 import { modelSchema, userNamedCity } from '../../src/server/genie/agent.js';
-import { classifyReply, extractSpendingLimit } from '../../src/server/genie/approval.js';
+import {
+  classifyReply,
+  extractSpendingLimit,
+  parseSpendingLimit,
+} from '../../src/server/genie/approval.js';
 import { stripTrustedArgs } from '../../src/server/genie/mcp-client.js';
 import { classifyOutcome, prePolicy } from '../../src/server/genie/policy.js';
 import {
@@ -81,6 +85,45 @@ describe('approval reply classifier (deterministic, no LLM)', () => {
     expect(classifyReply('cancel', 'final_order')).toBe('decline');
   });
 
+  // A1-01 (independent audit): questions, symbols and other actions' words never approve.
+  it.each([
+    'is my order confirmed',
+    'is it confirmed',
+    'do i confirm',
+    'yes 🤔',
+    'yes ❓',
+    'ok 👍',
+    'is it ok',
+    'is that correct',
+    'can i confirm',
+    'should i place the order',
+    'did i confirm',
+    'kya order ho gaya',
+    'हाँ 🤔',
+  ])('does not approve the question or ambiguous reply %j (A1-01)', (t) => {
+    for (const kind of ['final_order', 'approvals', 'cancel_order', 'replace_cart'] as const)
+      expect(classifyReply(t, kind)).not.toBe('approve');
+  });
+
+  it('approval words are specific to the pending action (A1-01)', () => {
+    // Placing an order does not approve a cancellation or a cart replacement.
+    for (const t of ['place my order', 'place order', 'yes place the order', 'confirm order'])
+      expect(classifyReply(t, 'cancel_order')).not.toBe('approve');
+    for (const t of ['place my order', 'yes place order', 'cancel it'])
+      expect(classifyReply(t, 'replace_cart')).not.toBe('approve');
+    expect(classifyReply('place my order', 'approvals')).not.toBe('approve');
+    // Each action still accepts its own words and a plain yes.
+    expect(classifyReply('yes cancel the order', 'cancel_order')).toBe('approve');
+    expect(classifyReply('yes replace the cart', 'replace_cart')).toBe('approve');
+    expect(classifyReply('yes replace', 'replace_cart')).toBe('approve');
+    expect(classifyReply('approve', 'approvals')).toBe('approve');
+    expect(classifyReply('yes continue', 'approvals')).toBe('approve');
+    for (const kind of ['final_order', 'approvals', 'cancel_order', 'replace_cart'] as const) {
+      for (const t of ['yes', 'Yes!', 'haan', 'हाँ', 'ok', 'theek hai', 'do it'])
+        expect(classifyReply(t, kind)).toBe('approve');
+    }
+  });
+
   it('never approves a message that also changes something', () => {
     for (const kind of ['final_order', 'approvals', 'cancel_order', 'replace_cart'] as const) {
       expect(classifyReply('yes and make it two', kind)).not.toBe('approve');
@@ -108,6 +151,44 @@ describe('spending limit extraction (user words only)', () => {
     'paneer tikka',
     'make it 2',
   ])('ignores %j', (t) => expect(extractSpendingLimit(t)).toBeNull());
+});
+
+describe('spending limit interpretation (A1-03)', () => {
+  it.each([
+    ['मुझे 300 के अंदर मसाला डोसा दिखाओ', 300],
+    ['३०० रुपये तक', 300],
+    ['₹300 से कम', 300],
+    ['under three hundred rupees', 300],
+    ['below five hundred', 500],
+    ['budget two fifty', 250],
+    ['teen sau ke andar kuch', 300],
+    ['under 2k', 2000],
+    ['under 1.5k', 1500],
+    ['under ₹250.75', 250], // rounded down: stricter, never looser
+    ['between 200 and 300', 300],
+    ['under 45 minutes and 300 rupees', 300],
+    ['deliver within 30 mins under 300', 300],
+    ['add Kadai Paneer combo from Chaat House 49 under 300', 300],
+  ])('%j → ₹%d', (t, n) => expect(parseSpendingLimit(t)).toEqual({ kind: 'limit', inr: n }));
+
+  it.each([
+    'within 300 metres',
+    'under 300 calories',
+    'order 300 grams',
+    'around 300',
+    'no budget limit',
+  ])('%j is not a limit', (t) => expect(parseSpendingLimit(t)).toEqual({ kind: 'none' }));
+
+  it.each([
+    ['under 300 or maybe 500', [300, 500]],
+    ['budget 300, no wait 500', [300, 500]],
+    ['under 300 but up to 500 is fine', [300, 500]],
+    ['not under 300', [300]],
+    ["don't worry about the 500 budget", [500]],
+  ])('%j is ambiguous: ask, never guess', (t, amounts) => {
+    expect(parseSpendingLimit(t)).toEqual({ kind: 'ambiguous', amounts });
+    expect(extractSpendingLimit(t)).toBeNull();
+  });
 });
 
 describe('ask-versus-act policy', () => {

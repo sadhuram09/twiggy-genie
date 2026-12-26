@@ -37,6 +37,8 @@ const OTHER = 'D9961'; // ₹120
 const R_DAIRY = 'R997';
 const DAIRY = 'D9971'; // ₹184, records dairy (M7B V-002 / V-003)
 const DAIRY_NAME = 'Kadai Paneer (Test Combo)';
+const R_TWIN = 'R998';
+const TWIN = 'D9981'; // ₹90, same name as DAIRY but records nothing (A1-05)
 
 beforeAll(async () => {
   h = await createHarness({ genie: { model: llm.model } });
@@ -50,6 +52,7 @@ beforeAll(async () => {
   await addSyntheticRestaurant(h, R_DAIRY, [
     { id: DAIRY, pricePaise: 18_400, allergens: ['dairy'], name: DAIRY_NAME },
   ]);
+  await addSyntheticRestaurant(h, R_TWIN, [{ id: TWIN, pricePaise: 9_000, name: DAIRY_NAME }]);
   await h.catalog.load(); // menus and search read the in-memory catalogue snapshot
   base = await h.listen();
   g.setBaseUrl(base.url);
@@ -300,6 +303,498 @@ describe('final confirmation boundary', () => {
   });
 });
 
+describe('A1-02: the cart order limit is the one authoritative spending limit', () => {
+  const cartLimit = async (token: string) =>
+    (await call(h, 'GET', '/api/cart', { token })).body.cart.explicit_max_total_inr as
+      number | null;
+  const convLimit = async (uid: string, conv: string) =>
+    (await g.store.get(uid, conv)).state.limit_inr;
+
+  it('a limit stated in chat before any preview becomes the cart limit (all channels)', async () => {
+    const { uid, conv, token } = await user();
+    llm.script({ text: 'Sure.' });
+    await turn(uid, conv, 'show me something under 300');
+    expect(await cartLimit(token)).toBe(300);
+    expect(await convLimit(uid, conv)).toBe(300);
+    // An MCP client of the same user cannot preview above it either.
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: OVER_BUDGET, quantity: 1 } }] },
+      { text: 'Added.' },
+    );
+    await turn(uid, conv, 'add the bowl');
+    const preview = await call(h, 'POST', '/api/checkout/preview', { token, body: {} });
+    expect(preview.status).not.toBe(200);
+  });
+
+  it('another conversation, the cart panel and checkout all keep Genie in step', async () => {
+    const { uid, conv, token } = await user();
+    llm.script({ text: 'Sure.' });
+    await turn(uid, conv, 'keep it under 300');
+    // A second conversation sees the same limit.
+    const conv2 = (await g.store.create(uid)).id;
+    llm.script({ text: 'Hello.' });
+    await turn(uid, conv2, 'hi');
+    expect(await convLimit(uid, conv2)).toBe(300);
+    // The user changes it in the cart panel: Genie follows.
+    const session = (await h.services.auth.issueToken(uid, 'session')).token;
+    const panel = await call(h, 'PUT', '/api/cart/spending-limit', {
+      token: session,
+      body: { max_total_inr: 600 },
+    });
+    expect(panel.status).toBe(200);
+    llm.script({ text: 'Okay.' });
+    await turn(uid, conv, 'what next');
+    expect(await convLimit(uid, conv)).toBe(600);
+    // After an order is placed the limit belonged to that order: the next order starts clean.
+    llm.script(...addAndPreview(CHEAP));
+    await turn(uid, conv, 'test bowl');
+    expect(of(await turn(uid, conv, 'yes'), 'order-placed')).toHaveLength(1);
+    expect(await cartLimit(token)).toBeNull();
+    llm.script({ text: 'What next?' });
+    await turn(uid, conv, 'another order please');
+    expect(await convLimit(uid, conv)).toBeNull();
+  });
+
+  it('a limit lowered below the cart already in it is said at once', async () => {
+    const { uid, conv } = await user();
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: DAIRY, quantity: 2, mode: 'set' } }] },
+      { text: 'Added.' },
+    );
+    await turn(uid, conv, 'two kadai paneer combos');
+    llm.script({ text: 'Sure.' });
+    const events = await turn(uid, conv, 'keep it under 300');
+    expect(
+      of(events, 'text-delta')
+        .map((e) => e.text)
+        .join(''),
+    ).toMatch(/₹368.*₹300/);
+  });
+
+  it('chat can lower the limit, but a higher amount is refused with an explanation', async () => {
+    const { uid, conv, token } = await user();
+    llm.script({ text: 'Sure.' });
+    await turn(uid, conv, 'under 300 please');
+    llm.script({ text: 'Okay.' });
+    await turn(uid, conv, 'actually under 200');
+    expect(await cartLimit(token)).toBe(200);
+    llm.script({ text: 'Okay.' });
+    const raised = await turn(uid, conv, 'my budget is 500 now');
+    expect(await cartLimit(token)).toBe(200);
+    expect(await convLimit(uid, conv)).toBe(200);
+    expect(
+      of(raised, 'text-delta')
+        .map((e) => e.text)
+        .join(''),
+    ).toMatch(/Your order limit stays ₹200.*Order limit/);
+  });
+});
+
+describe('A1-03: stated limits in more forms become server-enforced; ambiguity asks', () => {
+  const cartLimit = async (token: string) =>
+    (await call(h, 'GET', '/api/cart', { token })).body.cart.explicit_max_total_inr as
+      number | null;
+
+  it('a Devanagari or spoken limit is enforced by the server', async () => {
+    for (const [message, limit] of [
+      ['मुझे 300 के अंदर मसाला डोसा दिखाओ', 300],
+      ['something under three hundred rupees', 300],
+    ] as const) {
+      const { uid, conv, token } = await user();
+      llm.script({ text: 'Okay.' });
+      await turn(uid, conv, message);
+      expect(await cartLimit(token)).toBe(limit);
+      // Searches the model asks for are capped by it.
+      llm.script(
+        {
+          calls: [{ name: 'search_restaurants', args: { query: 'test bowl', max_price_inr: 900 } }],
+        },
+        { text: 'Here.' },
+      );
+      const shown = of(await turn(uid, conv, 'show me bowls'), 'dishes').flatMap((e) => e.dishes);
+      expect(shown.length).toBeGreaterThan(0);
+      expect(shown.every((d) => d.price_inr <= limit)).toBe(true); // the ₹600 bowl is not offered
+    }
+  });
+
+  it('conflicting or negated amounts change nothing and ask which one', async () => {
+    const { uid, conv, token } = await user();
+    llm.script({ text: 'Okay.' });
+    await turn(uid, conv, 'under 300 please');
+    llm.script({ text: 'Okay.' });
+    const events = await turn(uid, conv, 'budget 200, no wait 500');
+    expect(await cartLimit(token)).toBe(300);
+    expect(
+      of(events, 'text-delta')
+        .map((e) => e.text)
+        .join(''),
+    ).toMatch(/wasn't sure which spending limit you meant \(₹200 or ₹500\).*stays ₹300/);
+    llm.script({ text: 'Okay.' });
+    await turn(uid, conv, "don't worry about the 100 budget");
+    expect(await cartLimit(token)).toBe(300);
+  });
+});
+
+describe('A1-04: restrictions stated in chat are enforced for the rest of the conversation', () => {
+  const said = (events: GenieEvent[]) =>
+    of(events, 'text-delta')
+      .map((e) => e.text)
+      .join('');
+  const cartLines = async (token: string) =>
+    ((await call(h, 'GET', '/api/cart', { token })).body.cart.lines as { dish_id: string }[]).map(
+      (l) => l.dish_id,
+    );
+
+  it('an allergen said in chat blocks the dish in menus, adds and later turns', async () => {
+    const { uid, conv, token } = await user(); // profile: veg, no allergens
+    llm.script({ text: 'Okay.' });
+    const first = await turn(uid, conv, "I'm allergic to dairy, keep that in mind");
+    expect(said(first)).toMatch(
+      /Noted for this conversation: dairy\..*isn't saved in your profile/,
+    );
+    // A menu no longer offers the dairy dish as a card.
+    llm.script(
+      { calls: [{ name: 'get_menu', args: { restaurant_id: R_DAIRY } }] },
+      { text: 'Here.' },
+    );
+    const menu = await turn(uid, conv, 'show me that menu');
+    expect(of(menu, 'dishes').flatMap((e) => e.dishes.map((d) => d.dish_id))).not.toContain(DAIRY);
+    // A later turn: the model tries to add it anyway; trusted code refuses before MCP.
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: DAIRY, quantity: 1, mode: 'set' } }] },
+      { text: 'Added the paneer combo.' },
+    );
+    const add = await turn(uid, conv, 'add the kadai paneer combo');
+    expect(of(add, 'tool-failed')[0]?.code).toBe('ALLERGEN_CONFLICT');
+    expect(said(add)).toMatch(/Not done: .*dairy.*a restriction you gave in this conversation/);
+    expect(await cartLines(token)).toEqual([]);
+    // A dish without dairy is still fine.
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1, mode: 'set' } }] },
+      { text: 'Added.' },
+    );
+    await turn(uid, conv, 'add the bowl instead');
+    expect(await cartLines(token)).toEqual([CHEAP]);
+  });
+
+  it('a dish added outside Genie is caught at preview (button and chat); nothing is ordered', async () => {
+    const { uid, conv, token } = await user();
+    llm.script({ text: 'Okay.' });
+    await turn(uid, conv, 'I can not eat dairy');
+    const manual = await call(h, 'POST', '/api/cart/items', {
+      token,
+      body: { dish_id: DAIRY, quantity: 1, mode: 'set' },
+    });
+    expect(manual.status).toBe(200); // the profile has no dairy rule: the app itself allows it
+    const events: GenieEvent[] = [];
+    await g.agent.requestPreview(uid, conv, (e) => events.push(e));
+    expect(of(events, 'preview')).toHaveLength(0);
+    expect(said(events)).toMatch(/can't prepare a preview: .*dairy/);
+    llm.script({ calls: [{ name: 'preview_order', args: {} }] }, { text: 'Here is your preview.' });
+    const chat = await turn(uid, conv, 'checkout');
+    expect(of(chat, 'preview')).toHaveLength(0);
+    expect(of(chat, 'tool-failed')[0]?.code).toBe('ALLERGEN_CONFLICT');
+    expect(await orders(uid)).toHaveLength(0);
+  });
+
+  it('a restriction said while a preview waits leaves nothing to approve', async () => {
+    const { uid, conv } = await user();
+    llm.script(...addAndPreview(DAIRY), { text: 'Confirm?' });
+    const first = await turn(uid, conv, 'order the kadai paneer combo');
+    const preview = of(first, 'preview')[0];
+    expect(preview).toBeDefined();
+    llm.script({ text: 'Okay.' });
+    await turn(uid, conv, 'wait, my son is allergic to dairy');
+    await expect(approve(uid, conv, preview!.action_id)).rejects.toMatchObject({
+      code: 'NO_PENDING_ACTION',
+    });
+    expect(await orders(uid)).toHaveLength(0);
+  });
+
+  it('an allergen the catalogue does not record blocks every add (unverifiable)', async () => {
+    const { uid, conv, token } = await user({ diet: 'nonveg' });
+    llm.script({ text: 'Okay.' });
+    const first = await turn(uid, conv, "I'm allergic to fish");
+    expect(said(first)).toMatch(/does not record fish/);
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1, mode: 'set' } }] },
+      { text: 'Added.' },
+    );
+    const add = await turn(uid, conv, 'add the bowl');
+    expect(of(add, 'tool-failed')[0]?.code).toBe('ALLERGEN_CONFLICT');
+    expect(await cartLines(token)).toEqual([]);
+  });
+});
+
+describe('A1-06: a lost reply never becomes "nothing was ordered"', () => {
+  const said = (events: GenieEvent[]) =>
+    of(events, 'text-delta')
+      .map((e) => e.text)
+      .join('');
+
+  it('placement committed, first reply lost: the idempotent retry reports the one order', async () => {
+    const { uid, conv } = await user();
+    llm.script(...addAndPreview(CHEAP), { text: 'Confirm?' });
+    const first = await turn(uid, conv, 'order the bowl');
+    const preview = of(first, 'preview')[0]!;
+    g.faults.lostPlaceReplies = 1;
+    const placed = await approve(uid, conv, preview.action_id);
+    expect(of(placed, 'order-placed')[0]?.order.replayed).toBe(true);
+    expect(await orders(uid)).toHaveLength(1);
+  });
+
+  it('placement committed and every reply lost: says it is unknown, keeps the same confirmation, and a second press returns the same order', async () => {
+    const { uid, conv } = await user();
+    llm.script(...addAndPreview(CHEAP), { text: 'Confirm?' });
+    const first = await turn(uid, conv, 'order the bowl');
+    const preview = of(first, 'preview')[0]!;
+    g.faults.lostPlaceReplies = 2;
+    const unknown = await approve(uid, conv, preview.action_id);
+    expect(said(unknown)).not.toMatch(/Nothing was ordered/);
+    expect(said(unknown)).toMatch(/couldn't confirm whether your order went through/);
+    expect(of(unknown, 'preview')[0]?.action_id).toBe(preview.action_id); // the same card again
+    expect(await orders(uid)).toHaveLength(1); // it was in fact committed
+    const again = await approve(uid, conv, preview.action_id);
+    const order = of(again, 'order-placed')[0]?.order;
+    expect(order?.replayed).toBe(true);
+    expect(order?.order_id).toBe((await orders(uid))[0]?.id);
+    expect(await orders(uid)).toHaveLength(1); // never twice
+  });
+
+  it('an add whose reply was lost: the reply states the real cart, and the add is not repeated', async () => {
+    const { uid, conv, token } = await user();
+    g.faults.lostAddReplies = 1;
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1, mode: 'add' } }] },
+      { text: 'Sorry, I could not add it.' },
+    );
+    const events = await turn(uid, conv, 'add the bowl');
+    expect(said(events)).toMatch(
+      /couldn't confirm whether that cart change went through; it was not repeated\. Right now your cart has 1× Test Bowl D9951/,
+    );
+    const lines = (await call(h, 'GET', '/api/cart', { token })).body.cart.lines as {
+      quantity: number;
+    }[];
+    expect(lines.map((l) => l.quantity)).toEqual([1]);
+  });
+});
+
+describe('A1-07: an approval applies only to the cart it was asked about', () => {
+  const said = (events: GenieEvent[]) =>
+    of(events, 'text-delta')
+      .map((e) => e.text)
+      .join('');
+  const lines = async (token: string) =>
+    (
+      (await call(h, 'GET', '/api/cart', { token })).body.cart.lines as {
+        dish_id: string;
+        quantity: number;
+      }[]
+    ).map((l) => `${l.dish_id}x${l.quantity}`);
+
+  it('a cart replacement approved after the cart changed elsewhere replaces nothing', async () => {
+    const { uid, conv, token } = await user();
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1, mode: 'add' } }] },
+      { text: 'Added.' },
+    );
+    await turn(uid, conv, 'test bowl');
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: OTHER, quantity: 1, mode: 'add' } }] },
+      { text: 'Shall I replace it?' },
+    );
+    const ask = await turn(uid, conv, 'actually the other kitchen');
+    expect(of(ask, 'confirmation-required')[0]?.kind).toBe('replace_cart');
+    // Another tab (or another conversation) changes the cart before the user answers.
+    await call(h, 'POST', '/api/cart/items', {
+      token,
+      body: { dish_id: OVER_BUDGET, quantity: 1, mode: 'add' },
+    });
+    const yes = await turn(uid, conv, 'yes replace the cart');
+    expect(said(yes)).toMatch(/Your cart changed after I asked, so I did not replace it/);
+    expect((await lines(token)).sort()).toEqual([`${CHEAP}x1`, `${OVER_BUDGET}x1`]);
+  });
+
+  it('a budget approval given after the cart changed is asked again for the new cart (server-bound, verified)', async () => {
+    const { uid, conv, token } = await user(); // default budget ₹500
+    llm.script(...addAndPreview(OVER_BUDGET), { text: 'This is above your budget.' });
+    const first = await turn(uid, conv, 'order the big bowl');
+    const card = of(first, 'approval-required')[0];
+    expect(card?.challenge.code).toBe('over_default_budget');
+    await call(h, 'PATCH', `/api/cart/items/${OVER_BUDGET}`, { token, body: { quantity: 2 } });
+    const approved = await approve(uid, conv, card!.action_id);
+    expect(of(approved, 'preview')).toHaveLength(0); // no final preview on the old approval
+    expect(said(approved)).toMatch(/The order changed, so it needs approval again/);
+    expect(of(approved, 'approval-required')[0]?.total_inr).toBeGreaterThan(card!.total_inr);
+    expect(await orders(uid)).toHaveLength(0);
+  });
+});
+
+describe("A1-08: a turn that outlived its lease never frees a later turn's lock", () => {
+  it('release is bound to the lease that lock() took', async () => {
+    const { uid, conv } = await user();
+    const a = await g.store.lock(uid, conv, 1_000);
+    h.clock.advance(2_000); // turn A overran its lease
+    const b = await g.store.lock(uid, conv, 60_000); // turn B takes the expired lock
+    await g.store.release(uid, conv, a.leaseUntil); // turn A finishes late
+    await expect(g.store.lock(uid, conv, 60_000)).rejects.toMatchObject({
+      reason: 'CONVERSATION_BUSY',
+    }); // B still holds it
+    await g.store.release(uid, conv, b.leaseUntil);
+    const c = await g.store.lock(uid, conv, 60_000);
+    await g.store.release(uid, conv, c.leaseUntil);
+  });
+});
+
+describe('A1-09: a global cap on concurrent model turns', () => {
+  it('beyond the cap a turn is refused at once (recoverable) without a model call', async () => {
+    const saved = DEFAULT_LIMITS.maxConcurrentTurns;
+    DEFAULT_LIMITS.maxConcurrentTurns = 1;
+    g.restart();
+    try {
+      const a = await user();
+      const b = await user();
+      llm.script({ hang: true });
+      const before = llm.calls.length;
+      const ac = new AbortController();
+      const first = g.agent.sendMessage(a.uid, a.conv, 'hello', () => undefined, ac.signal);
+      await expect.poll(() => llm.calls.length, { timeout: 10_000 }).toBe(before + 1);
+      const second = await turn(b.uid, b.conv, 'hi');
+      expect(of(second, 'error')[0]?.code).toBe('PROVIDER_BUSY');
+      expect(llm.calls).toHaveLength(before + 1); // the second turn never reached the model
+      ac.abort();
+      await first;
+      llm.script({ text: 'Hello again.' });
+      const third = await turn(b.uid, b.conv, 'hi again');
+      expect(of(third, 'error')).toHaveLength(0); // the slot is free again
+    } finally {
+      DEFAULT_LIMITS.maxConcurrentTurns = saved ?? 8;
+      g.restart();
+    }
+  });
+});
+
+describe('A1-11: a saved address without coordinates is still the delivery address', () => {
+  it('keeps the saved label; only the ETA uses the assumed city centre (disclosed)', async () => {
+    const { uid } = await user();
+    const session = (await h.services.auth.issueToken(uid, 'session')).token;
+    const res = await call(h, 'POST', '/api/profile/addresses', {
+      token: session,
+      body: { label: 'Home', line1: '12 MG Road', city: 'Bengaluru' },
+    });
+    expect(res.status).toBe(201);
+    const profile = (await call(h, 'GET', '/api/profile', { token: session })).body.profile;
+    expect(profile.delivery).toEqual({
+      address_basis: 'city_centre_assumed',
+      address_label: 'Home',
+      simulated: true,
+    });
+  });
+});
+
+describe('A1-12: menus follow the spending limit like searches do', () => {
+  it('a menu read under a ₹300 limit offers no dish above it as a card', async () => {
+    const { uid, conv } = await user();
+    llm.script({ text: 'Okay.' });
+    await turn(uid, conv, 'something under 300');
+    llm.script(
+      { calls: [{ name: 'get_menu', args: { restaurant_id: R_MAIN } }] },
+      { text: 'Here.' },
+    );
+    const menu = await turn(uid, conv, 'show me the test kitchen menu');
+    const shown = of(menu, 'dishes').flatMap((e) => e.dishes);
+    expect(shown.map((d) => d.dish_id)).toContain(CHEAP);
+    expect(shown.every((d) => d.price_inr <= 300)).toBe(true);
+    // ... and the model is told why the others are not offered.
+    expect(JSON.stringify(llm.calls.at(-1)?.prompt)).toContain('ABOVE_SPENDING_LIMIT');
+  });
+});
+
+describe('A1-01: questions and other actions never execute a pending action', () => {
+  it.each(['is my order confirmed', 'is it confirmed', 'do i confirm', 'yes 🤔', 'yes ❓'])(
+    'with a preview open, %j places no order',
+    async (reply) => {
+      const { uid, conv } = await user();
+      llm.script(...addAndPreview(CHEAP), { text: 'Not yet: press Confirm when ready.' });
+      const first = await turn(uid, conv, 'test bowl please');
+      expect(of(first, 'preview')).toHaveLength(1);
+      const events = await turn(uid, conv, reply);
+      expect(of(events, 'order-placed')).toHaveLength(0);
+      expect(await orders(uid)).toHaveLength(0);
+    },
+  );
+
+  it('"place my order" does not approve a pending cancellation', async () => {
+    const { uid, conv } = await user();
+    llm.script(...addAndPreview(CHEAP));
+    await turn(uid, conv, 'test bowl');
+    const placed = of(await turn(uid, conv, 'yes'), 'order-placed')[0]!.order.order_id;
+    llm.script(
+      { calls: [{ name: 'cancel_order', args: { order_id: placed } }] },
+      { text: 'Please confirm.' },
+    );
+    const ask = await turn(uid, conv, 'cancel my order');
+    const actionId = of(ask, 'confirmation-required')[0]!.action_id;
+    llm.script({ text: 'Okay.' });
+    const events = await turn(uid, conv, 'place my order');
+    expect(of(events, 'order-updated').filter((e) => e.status === 'CANCELLED')).toHaveLength(0);
+    expect((await orders(uid))[0]?.status).toBe('PLACED');
+    // The cancellation card is no longer live either: nothing was approved.
+    await expect(approve(uid, conv, actionId)).rejects.toMatchObject({
+      reason: 'NO_PENDING_ACTION',
+    });
+    expect((await orders(uid))[0]?.status).toBe('PLACED');
+  });
+
+  it('"place my order" or "is it confirmed" does not approve a pending cart replacement', async () => {
+    for (const reply of ['place my order', 'is it confirmed']) {
+      const { uid, conv, token } = await user();
+      llm.script(
+        { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1, mode: 'add' } }] },
+        { text: 'Added.' },
+      );
+      await turn(uid, conv, 'test bowl');
+      llm.script(
+        {
+          calls: [
+            { name: 'add_to_cart', args: { dish_id: OTHER, quantity: 1, replace_cart: true } },
+          ],
+        },
+        { text: 'Shall I replace it?' },
+      );
+      const ask = await turn(uid, conv, 'actually the other kitchen');
+      expect(of(ask, 'confirmation-required')[0]?.kind).toBe('replace_cart');
+      llm.script({ text: 'Okay.' });
+      await turn(uid, conv, reply);
+      const cart = await call(h, 'GET', '/api/cart', { token });
+      expect(cart.body.cart.restaurant.id).toBe(R_MAIN); // the cart was not replaced
+      expect(await orders(uid)).toHaveLength(0);
+    }
+  });
+
+  it('plain typed approvals still work for each action', async () => {
+    const { uid, conv, token } = await user();
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1, mode: 'add' } }] },
+      { text: 'Added.' },
+    );
+    await turn(uid, conv, 'test bowl');
+    llm.script(
+      {
+        calls: [{ name: 'add_to_cart', args: { dish_id: OTHER, quantity: 1, replace_cart: true } }],
+      },
+      { text: 'Shall I replace it?' },
+    );
+    await turn(uid, conv, 'actually the other kitchen');
+    await turn(uid, conv, 'yes replace the cart');
+    expect((await call(h, 'GET', '/api/cart', { token })).body.cart.restaurant.id).toBe(R_OTHER);
+    llm.script({ calls: [{ name: 'preview_order', args: {} }] });
+    await turn(uid, conv, 'checkout');
+    const placed = of(await turn(uid, conv, 'हाँ'), 'order-placed')[0];
+    expect(placed?.order.total_inr).toBe(120);
+  });
+});
+
 describe('dictated replies (M7B V-001)', () => {
   async function voice(uid: string, conv: string, text: string): Promise<GenieEvent[]> {
     const events: GenieEvent[] = [];
@@ -444,12 +939,14 @@ describe('catalogue-grounded allergen statements (M7B V-002)', () => {
     const events = await turn(uid, conv, 'show me my cart');
     expect(llm.seenText()).toContain(`${DAIRY_NAME} [${DAIRY}] ₹184 (contains, recorded: dairy)`);
     const reply = said(events);
-    expect(reply).toContain('(no recorded dairy)'); // streamed before the check ran ...
+    // A1-05: the false claim is never shown or spoken; the catalogue's facts replace it.
+    expect(reply).not.toContain('no recorded dairy');
     expect(reply).toMatch(
-      /Correction from the catalogue, recorded allergens: Kadai Paneer \(Test Combo\): dairy\. The allergen statement above was wrong/,
-    ); // ... and corrected in the same message
+      /Correction from the catalogue, recorded allergens: Kadai Paneer \(Test Combo\): dairy\. A wrong allergen statement was removed/,
+    );
     const history = await g.store.history(uid, conv);
     expect(history.at(-1)?.content).toMatch(/Correction from the catalogue/);
+    expect(history.at(-1)?.content).not.toContain('no recorded dairy');
   });
 
   it('the correction also works without a tool call this turn (cart read at turn start)', async () => {
@@ -462,6 +959,37 @@ describe('catalogue-grounded allergen statements (M7B V-002)', () => {
     llm.script({ text: `${DAIRY_NAME} is dairy-free, enjoy!` });
     const events = await turn(uid, conv, 'is it ok for me?');
     expect(said(events)).toMatch(/Kadai Paneer \(Test Combo\): dairy/);
+  });
+
+  it('A1-05: a same-named dish elsewhere does not hide the recorded allergen; the claim never streams', async () => {
+    const { uid, conv } = await user();
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: DAIRY, quantity: 1, mode: 'set' } }] },
+      { text: 'Added.' },
+    );
+    await turn(uid, conv, 'add the kadai paneer combo');
+    // The twin (no recorded allergens) is read after the cart, so a name-keyed fact was overwritten.
+    llm.script(
+      { calls: [{ name: 'get_menu', args: { restaurant_id: R_TWIN } }] },
+      { text: `${DAIRY_NAME} in your cart has no recorded dairy.` },
+    );
+    const events = await turn(uid, conv, 'what else do they have');
+    const reply = said(events);
+    expect(reply).not.toContain('no recorded dairy');
+    expect(reply).toMatch(new RegExp(`Kadai Paneer \\(Test Combo\\) \\[${DAIRY}\\]: dairy`));
+  });
+
+  it('A1-05: a Hindi denial of a recorded allergen is caught', async () => {
+    const { uid, conv } = await user();
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: DAIRY, quantity: 1, mode: 'set' } }] },
+      { text: 'जोड़ दिया।' },
+    );
+    await turn(uid, conv, 'कढ़ाई पनीर कॉम्बो जोड़ दो');
+    llm.script({ text: `${DAIRY_NAME} में डेयरी नहीं है।` });
+    const reply = said(await turn(uid, conv, 'क्या इसमें डेयरी है'));
+    expect(reply).not.toContain('डेयरी नहीं है');
+    expect(reply).toMatch(/सुधार, कैटलॉग के अनुसार दर्ज एलर्जेन: Kadai Paneer \(Test Combo\): dairy/);
   });
 
   it('a correct allergen statement is left alone', async () => {
@@ -492,30 +1020,29 @@ describe('immediate over-limit feedback after a cart change (M7B V-003)', () => 
       .map((e) => e.text)
       .join('');
 
-  it('raising the quantity above the stated limit is flagged at once; nothing is changed for the user', async () => {
+  it('raising the quantity above the stated limit is refused at once and said; nothing else changes', async () => {
+    // A1-02 made the stated limit the cart's limit, so the server now refuses the change itself
+    // (stronger than the V-003 note, which still covers a cart that is already over the limit).
     const { uid, conv } = await user();
     llm.script(
       { calls: [{ name: 'add_to_cart', args: { dish_id: DAIRY, quantity: 1, mode: 'set' } }] },
       { text: 'Added.' },
     );
     const first = await turn(uid, conv, 'paneer dishes under Rs 300, add the kadai paneer combo');
-    expect(said(first)).not.toMatch(/Heads-up/); // ₹184 is within ₹300
+    expect(said(first)).not.toMatch(/Heads-up|not made/); // ₹184 is within ₹300
     llm.script(
       { calls: [{ name: 'add_to_cart', args: { dish_id: DAIRY, quantity: 2, mode: 'set' } }] },
       { text: 'Done, the quantity is now 2. Shall I show the preview?' },
     );
     const second = await turn(uid, conv, 'make it two');
+    expect(of(second, 'tool-failed')[0]?.code).toBe('BUDGET_EXCEEDED');
     expect(said(second)).toMatch(
-      /Heads-up: your cart subtotal is ₹368, above the ₹300 limit you set for this order/,
+      /That change was not made: This change would bring the total to ₹368, above your spending limit of ₹300\. Your cart is unchanged\./,
     );
     const cartNow = of(second, 'cart-updated').at(-1)?.cart;
-    expect(cartNow?.lines[0]?.quantity).toBe(2); // the user's quantity is kept
+    expect(cartNow?.lines[0]?.quantity).toBe(1); // nothing changed behind the user's back
     const conversation = await g.store.get(uid, conv);
     expect(conversation.state.limit_inr).toBe(300); // the limit is not raised
-    // Checkout is still refused by the server.
-    llm.script({ calls: [{ name: 'preview_order', args: {} }] }, { text: 'Refused.' });
-    const third = await turn(uid, conv, 'show the order preview');
-    expect(of(third, 'preview')).toHaveLength(0);
     expect(await orders(uid)).toHaveLength(0);
   });
 
@@ -807,6 +1334,34 @@ describe('failures and limits', () => {
     expect(of(events, 'error')).toHaveLength(0);
     expect(fb.calls).toHaveLength(1);
     expect(of(events, 'done')[0]?.usage?.model).toBe('fallback');
+  });
+
+  it('A1-10: a provider failure after only read-only calls still hands the turn to the fallback', async () => {
+    const { uid, conv } = await user();
+    const fb = new ScriptedModel();
+    llm.script(
+      { calls: [{ name: 'search_restaurants', args: { query: 'test bowl' } }] },
+      { throws: 'Resource exhausted', status: 429 },
+    );
+    fb.script({ text: 'Here are some bowls from the fallback.' });
+    const events: GenieEvent[] = [];
+    await withFallback(fb).sendMessage(uid, conv, 'bowls', (e) => events.push(e));
+    expect(of(events, 'error')).toHaveLength(0);
+    expect(of(events, 'done')[0]?.usage?.model).toBe('fallback');
+  });
+
+  it('A1-10: after a cart change the fallback is not used (nothing is repeated)', async () => {
+    const { uid, conv } = await user();
+    const fb = new ScriptedModel();
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1, mode: 'add' } }] },
+      { throws: 'Resource exhausted', status: 429 },
+    );
+    fb.script({ text: 'Should not be called.' });
+    const events: GenieEvent[] = [];
+    await withFallback(fb).sendMessage(uid, conv, 'add the bowl', (e) => events.push(e));
+    expect(fb.calls).toHaveLength(0);
+    expect(of(events, 'error')[0]?.code).toMatch(/RATE_LIMITED|PROVIDER_BUSY/);
   });
 
   it('a model out of daily quota is skipped until reset; both out fails fast with the reset time', async () => {

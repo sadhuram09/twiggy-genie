@@ -7,6 +7,8 @@ import type { LanguageModel } from 'ai';
 import { createApp } from '../../src/server/app.js';
 import type { GenieLimits } from '../../src/server/genie/agent.js';
 import { DEFAULT_LIMITS, GenieAgent } from '../../src/server/genie/agent.js';
+import type { ToolOutcome } from '../../src/server/genie/mcp-client.js';
+import { GenieMcpSession } from '../../src/server/genie/mcp-client.js';
 import { ConversationStore } from '../../src/server/genie/store.js';
 import { ConfirmationVault } from '../../src/server/genie/vault.js';
 import { createMcpRoute } from '../../src/server/mcp/http.js';
@@ -88,6 +90,11 @@ export interface GenieHarness {
   setBaseUrl(url: string): void;
   /** A fresh agent and empty vault on the same database (simulated process restart). */
   restart(): void;
+  /**
+   * A1-06 fault injection: the next N place_order / add_to_cart requests reach the server (and
+   * take effect) but their replies are lost (TIMEOUT), as when a connection drops after commit.
+   */
+  faults: { lostPlaceReplies: number; lostAddReplies: number };
 }
 
 export async function createHarness(
@@ -118,10 +125,45 @@ export async function createHarness(
     const g = opts.genie;
     let baseUrl = '';
     const store = new ConversationStore(db, clock.now, 30);
+    const faults = { lostPlaceReplies: 0, lostAddReplies: 0 };
+    const lost: ToolOutcome = {
+      ok: false,
+      error: {
+        code: 'TIMEOUT',
+        message: 'The tool did not answer in time.',
+        retryable: true,
+        next_action: 'The outcome is unknown.',
+      },
+    };
+    const openSession = async (o: Parameters<typeof GenieMcpSession.open>[0]) => {
+      const s = await GenieMcpSession.open(o);
+      const place = s.placeApproved.bind(s);
+      s.placeApproved = async (previewId, signal) => {
+        if (faults.lostPlaceReplies <= 0) return place(previewId, signal);
+        faults.lostPlaceReplies--;
+        // Same confirmation, separate connection: the request takes effect, the reply is lost.
+        const side = await GenieMcpSession.open(o);
+        try {
+          await side.placeApproved(previewId, signal);
+        } finally {
+          await side.close();
+        }
+        return lost;
+      };
+      const model = s.callModelTool.bind(s);
+      s.callModelTool = async (name, args, signal) => {
+        if (name !== 'add_to_cart' || faults.lostAddReplies <= 0) return model(name, args, signal);
+        faults.lostAddReplies--;
+        await model(name, args, signal);
+        return lost;
+      };
+      return s;
+    };
     const build = (vault: ConfirmationVault) =>
       new GenieAgent({
         store,
         vault,
+        openSession,
         mcpUrl: () => {
           if (!baseUrl) throw new Error('call genie.setBaseUrl(listen().url) first');
           return `${baseUrl}/mcp`;
@@ -137,16 +179,37 @@ export async function createHarness(
         limits: { ...DEFAULT_LIMITS, ...g.limits },
         logger: logger.child({ component: 'genie' }),
         clock: clock.now,
+        setSpendingLimit: async (userId, limitInr) => {
+          await services.carts.setSpendingLimitByUser(
+            userId,
+            limitInr === null ? null : limitInr * 100,
+          );
+        },
+        replaceCart: async (userId, dishId, quantity, expectedVersion) => ({
+          ...(await services.carts.mutate(
+            userId,
+            { dish_id: dishId, quantity, mode: 'add', replace_cart: true },
+            { expectedVersion },
+          )),
+        }),
+        restrictions: {
+          conflicts: (userId, dishIds, extra) =>
+            services.suggestions.restrictionConflicts(userId, dishIds, extra),
+          profile: (userId) => services.suggestions.profileRestrictions(userId),
+        },
       });
     const vault = new ConfirmationVault(() => clock.now().getTime());
     const holder: GenieHarness = {
       agent: build(vault),
       store,
       vault,
+      faults,
       setBaseUrl: (url) => {
         baseUrl = url;
       },
       restart: () => {
+        faults.lostPlaceReplies = 0;
+        faults.lostAddReplies = 0;
         holder.vault = new ConfirmationVault(() => clock.now().getTime());
         holder.agent = build(holder.vault);
         if (apiServices.genie) apiServices.genie.agent = holder.agent;

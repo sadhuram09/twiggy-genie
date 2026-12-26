@@ -160,12 +160,31 @@ export function startServer(opts: StartOptions = {}): void {
               maxSteps: config.GENIE_MAX_STEPS,
               maxOutputTokens: config.GENIE_MAX_OUTPUT_TOKENS,
               turnTimeoutMs: config.GENIE_TURN_TIMEOUT_MS,
+              maxConcurrentTurns: config.GENIE_MAX_CONCURRENT_TURNS,
             },
             logger: logger.child({ component: 'genie' }),
             suggest: async (userId) => ({
               time: await services.suggestions.forTime(userId),
               history: await services.suggestions.fromHistory(userId),
             }),
+            setSpendingLimit: async (userId, limitInr) => {
+              await services.carts.setSpendingLimitByUser(
+                userId,
+                limitInr === null ? null : limitInr * 100,
+              );
+            },
+            replaceCart: async (userId, dishId, quantity, expectedVersion) => ({
+              ...(await services.carts.mutate(
+                userId,
+                { dish_id: dishId, quantity, mode: 'add', replace_cart: true },
+                { expectedVersion },
+              )),
+            }),
+            restrictions: {
+              conflicts: (userId, dishIds, extra) =>
+                services.suggestions.restrictionConflicts(userId, dishIds, extra),
+              profile: (userId) => services.suggestions.profileRestrictions(userId),
+            },
           }),
           store: genieStore,
           status: {
