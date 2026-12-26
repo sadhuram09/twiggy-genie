@@ -27,7 +27,7 @@ Other clients are untested.
 - There is no uptime guarantee and no keep-alive pinging (see [DEPLOYMENT](docs/DEPLOYMENT.md)).
 - Orders and delivery are **simulated**.
 
-> **Project status: release candidate (M7B), feature-frozen.** Production runs commit `422b698` with a least-privilege database role at runtime. M7B is closed: the deployment was verified on 2026-12-26 and the owner's physical voice retests in Chrome passed (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/M7_BONUS.md](docs/M7_BONUS.md) §B). Implemented and tested:
+> **Project status: final release candidate, feature-frozen.** It adds the independent-audit fixes (A1), the security audit (A2) and the compliance check (A3): [docs/FINAL_RELEASE_REPORT.md](docs/FINAL_RELEASE_REPORT.md). Until the owner deploys it, production runs commit `422b698` with a least-privilege database role at runtime. M7B is closed: the deployment was verified on 2026-12-26 and the owner's physical voice retests in Chrome passed (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/M7_BONUS.md](docs/M7_BONUS.md) §B). Implemented and tested:
 > - the commerce backend
 > - the eight-tool MCP server
 > - the Genie agent, with a Gemini → Groq model chain
@@ -77,6 +77,7 @@ Other clients are untested.
 | Voice: microphone in the composer (en-IN, hi-IN), live editable transcript, never auto-sends; optional read-aloud with stop/mute; text fallback | Implemented; browser tests with mocked speech APIs. Real-microphone results: [docs/M7_BONUS.md](docs/M7_BONUS.md) §B |
 | Hinglish / Hindi: deterministic approvals, limits ("300 ke andar"), override refusals; replies and the app's own preview lines in the user's language | Implemented; deterministic tests (`tests/unit/hinglish.test.ts`); real-model suite in `eval/hinglish.json`; Hinglish order verified on production |
 | Suggestions from the user's own delivered orders (revalidated each time; opt-out in settings) and time-of-day picks in the city's local time | Implemented; isolation, revalidation and clock-boundary tests |
+| **Final release hardening** (A1, A2, A3; [docs/audits/](docs/audits/)): action-specific approvals (questions, emoji and unread scripts never approve); one server-side spending limit that chat can set or lower but never raise; chat-stated allergens enforced in that conversation and saved to the profile only on explicit confirmation; approvals bound to the cart version; unknown placement outcomes re-offer the same idempotent confirmation; unchecked allergen-absence claims never shown | Implemented, tested (deterministic tests that fail before each fix; targeted real-model check) |
 | CI: Playwright browser tests | Configured |
 | CI: typecheck, lint, format, migration drift check, unit and PostgreSQL integration tests, double seed, build, smoke tests, dataset checksum | Configured |
 
@@ -168,7 +169,9 @@ Details: [docs/DATASET.md](docs/DATASET.md).
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Local setup, commands, testing |
 | [docs/M5_FRONTEND.md](docs/M5_FRONTEND.md) | Web app: pages, streaming, approval UI, tracking, browser tests, bundle, limitations |
 | [docs/M7_BONUS.md](docs/M7_BONUS.md) | M7A/M7B: provider chain and Groq verification, manual browsing, voice, Hinglish, suggestions, release hardening, newer evaluation samples |
-| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Free staging on Render + Neon: settings, owner steps, verification |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Free staging on Render + Neon: settings, owner steps, verification, final deploy and rollback |
+| [docs/FINAL_RELEASE_REPORT.md](docs/FINAL_RELEASE_REPORT.md) | Final release: findings, fixes, test results, compliance, acceptance checklist |
+| [docs/audits/](docs/audits/) | A1 repository audit, A2 security audit, A3 competition compliance matrix |
 | [research/](research/) | R01 dataset audit and R02 technical research (contracts, security, evaluation strategy) |
 
 ## Evaluation results
@@ -196,6 +199,8 @@ Notes:
 - Zero constraint violations in every run.
 - Details: [docs/M7_BONUS.md](docs/M7_BONUS.md).
 
+**Final release (reported separately; the table above is unchanged).** A targeted real-model regression of 13 checks on the highest-risk changes passed 13/13 locally on 2026-12-26 with Gemini 3.5/3.1 Flash-Lite. It is not an official-intent run, and the 40 intents were not rerun. See [docs/FINAL_RELEASE_REPORT.md](docs/FINAL_RELEASE_REPORT.md).
+
 Reproduce: `EVAL_BASE=http://127.0.0.1:3000 pnpm eval:official`. This needs the dataset in `data/` and a Gemini key, and the requests are paced for the free tier.
 
 ## Known limitations
@@ -212,9 +217,10 @@ Reproduce: `EVAL_BASE=http://127.0.0.1:3000 pnpm eval:official`. This needs the 
   - Physically tested only in Chrome, by the owner (docs/M7_BONUS.md §B).
   - A dictated "yes" never approves; the on-screen button does. This rests on a mark set by the browser: it protects honest users, not against a modified client.
 - **Model wording is checked, not perfect.**
-  - A reply that denies a recorded allergen is corrected from the catalogue in the same message, but the wrong sentence has already streamed. The dish cards are the authoritative allergen display.
+  - Genie holds its reply back one sentence. A sentence claiming a dish lacks an allergen is shown only if the catalogue backs it; otherwise it is replaced before it reaches the screen or speech. The check is pattern-based (English, Hinglish, Hindi), so other phrasings can pass. The dish cards are the authoritative allergen display, and catalogue records are not a real-world guarantee.
   - After a cart change, an over-limit note compares the subtotal with the stated limit.
   - Spice claims in swaps ("less spicy") are the model's, not enforced.
+- **Restrictions said in chat.** They apply to that Genie conversation. Other channels apply them only after the user saves them to the profile, which Genie offers and never does silently. Detection is pattern-based.
 - **MCP clients.** Tested: the official TypeScript SDK client (both protocol eras), MCP Inspector CLI and Genie. Clients that only support OAuth cannot connect.
 - **Restarts.** A restart clears in-memory rate-limit windows and any open checkout preview; the user requests the preview again. Conversations and carts persist.
 - **No accessibility audit.** No formal accessibility audit has been done.

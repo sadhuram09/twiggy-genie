@@ -30,6 +30,8 @@ export const PendingAction = z.discriminatedUnion('kind', [
     remaining: z.array(z.object({ code: ChallengeCode, message: z.string() })).min(1),
     approved: z.array(ChallengeCode),
     max_total_inr: z.number().nullable(),
+    /** The cart version the approval was asked for; it never covers a later cart. */
+    cart_version: z.number().int().nullable().default(null),
   }),
   z.object({
     kind: z.literal('cancel_order'),
@@ -47,6 +49,14 @@ export const PendingAction = z.discriminatedUnion('kind', [
     current_restaurant: z.string().max(120),
     /** A1-07: the cart version the user was asked about; the replace applies only to it. */
     cart_version: z.number().int().nullable().default(null),
+  }),
+  /** A restriction stated in chat, offered for saving to the profile (only on explicit approval). */
+  z.object({
+    kind: z.literal('save_restrictions'),
+    id: z.uuid(),
+    created_seq: z.number().int(),
+    allergens: z.array(z.string().max(40)).max(20),
+    diet: z.enum(['eggetarian', 'veg', 'jain']).nullable(),
   }),
 ]);
 export type PendingAction = z.infer<typeof PendingAction>;

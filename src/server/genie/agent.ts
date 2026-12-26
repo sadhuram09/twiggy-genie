@@ -140,6 +140,11 @@ export interface GenieDeps {
       extra: Restrictions,
     ) => Promise<Map<string, string[]>>;
     profile: (userId: string) => Promise<{ allergens: string[]; diet: string }>;
+    /**
+     * Adds restrictions to the user's profile. Called only after the user explicitly approves
+     * the save card or types an approval; never from the model, never to loosen anything.
+     */
+    save?: (userId: string, add: Restrictions) => Promise<void>;
   };
 }
 
@@ -254,6 +259,7 @@ const PENDING_KIND: Record<PendingAction['kind'], PendingKind> = {
   approvals: 'approvals',
   cancel_order: 'cancel_order',
   replace_cart: 'replace_cart',
+  save_restrictions: 'save_restrictions',
 };
 
 interface TurnCtx {
@@ -350,8 +356,9 @@ export class GenieAgent {
         // 0. The cart's order limit is authoritative; a limit the user states here is applied to it.
         let limitNotice = await this.#syncLimit(userId, state, session, message);
         // 0b. Allergens or a stricter diet stated here apply to the rest of this conversation.
-        const restrictionNote = await this.#noteRestrictions(userId, state, message);
-        if (restrictionNote) limitNotice = (limitNotice ?? '') + restrictionNote;
+        const noted = await this.#noteRestrictions(userId, state, message);
+        if (noted) limitNotice = (limitNotice ?? '') + noted.note;
+        const offer = noted?.offer ?? null;
         // 1. A pending consequential action is resolved deterministically, never by the LLM.
         if (state.pending) {
           const reply = classifyReply(message, PENDING_KIND[state.pending.kind]);
@@ -417,6 +424,7 @@ export class GenieAgent {
           started,
           signal,
           limitNotice,
+          offer,
         );
       });
     } finally {
@@ -559,6 +567,8 @@ export class GenieAgent {
     clientSignal?: AbortSignal,
     /** A fixed sentence from the limit sync (a refused raise), added to the reply (A1-02). */
     limitNotice: string | null = null,
+    /** Restrictions stated in this message that the profile lacks: offered for saving. */
+    offer: Restrictions | null = null,
   ): Promise<void> {
     const provider = this.deps.provider;
     if (!provider) return;
@@ -583,6 +593,7 @@ export class GenieAgent {
         clientSignal,
         limitNotice,
         provider,
+        offer,
       );
     } finally {
       this.#activeTurns--;
@@ -600,6 +611,7 @@ export class GenieAgent {
     clientSignal: AbortSignal | undefined,
     limitNotice: string | null,
     provider: GenieProvider,
+    offer: Restrictions | null = null,
   ): Promise<void> {
     const ctx: TurnCtx = {
       conv,
@@ -867,6 +879,25 @@ export class GenieAgent {
       suffix += overLimitNote(ctx.cart.subtotal_inr, state.limit_inr, lang);
     }
     if (limitNotice) suffix += limitNotice;
+    // A restriction said only in chat is offered for the profile, where every channel enforces
+    // it. The profile changes only on an explicit approval (button or typed), never silently.
+    if (offer && !state.pending && this.deps.restrictions?.save) {
+      const save: PendingAction = {
+        kind: 'save_restrictions',
+        id: randomUUID(),
+        created_seq: conv.nextSeq,
+        allergens: offer.allergens,
+        diet: offer.diet,
+      };
+      state.pending = save;
+      emit({
+        type: 'confirmation-required',
+        action_id: save.id,
+        kind: 'save_restrictions',
+        message: pendingQuestion(save),
+      });
+      suffix += `\n\n${pendingQuestion(save)}`;
+    }
     // A cart change refused for the limit is stated from the server's reason, whatever the model
     // wrote, so "done, quantity 2" can never stand (A1-02 with V-003).
     if (ctx.restrictionRefusal) {
@@ -1417,6 +1448,7 @@ export class GenieAgent {
       remaining,
       approved: [],
       max_total_inr: maxTotal,
+      cart_version: cartVersionOf(data),
     };
     state.pending = pending;
     state.phase = 'additional_approval_required';
@@ -1450,6 +1482,28 @@ export class GenieAgent {
         return { text: await this.#place(conv, state, pending, session, emit), policy: 'F' };
       case 'approvals':
         return { text: await this.#acknowledge(conv, state, pending, session, emit), policy: 'F' };
+      case 'save_restrictions': {
+        const save = this.deps.restrictions?.save;
+        if (!save) {
+          return {
+            text: 'I could not save that here, so your profile is unchanged. Add it in Settings; I still apply it in this conversation.',
+            policy: 'A',
+          };
+        }
+        try {
+          await save(conv.userId, { allergens: pending.allergens, diet: pending.diet });
+        } catch (error) {
+          this.deps.logger.warn('genie restriction save failed', { error: describe(error) });
+          return {
+            text: 'Saving to your profile failed, so your profile may be unchanged. Please check Settings; I still apply it in this conversation.',
+            policy: 'A',
+          };
+        }
+        return {
+          text: `Saved to your profile: ${restrictionLabel(pending)}. Every order now checks it: this conversation, other conversations, the cart panel and MCP clients.`,
+          policy: 'A',
+        };
+      }
       case 'cancel_order': {
         const callId = randomUUID();
         emit({
@@ -1741,11 +1795,30 @@ export class GenieAgent {
       tool: 'preview_order',
       label: 'Pricing the order',
     });
-    const r = await session.callTrusted('preview_order', {
-      ...(pending.max_total_inr !== null ? { max_total_inr: pending.max_total_inr } : {}),
-      acknowledge_over_budget: approved.includes('over_default_budget'),
-      acknowledge_high_value: approved.includes('high_value_over_2000'),
-    });
+    // The approval covers only the order the user was shown. The server binds acknowledgements
+    // to the exact cart, but a newer challenge for a changed cart (issued by a preview in another
+    // conversation, tab or MCP client) would match too, so the cart is checked here first and
+    // the result after: a changed order is priced again without acknowledgements.
+    const preview = (ack: boolean) =>
+      session.callTrusted('preview_order', {
+        ...(pending.max_total_inr !== null ? { max_total_inr: pending.max_total_inr } : {}),
+        acknowledge_over_budget: ack && approved.includes('over_default_budget'),
+        acknowledge_high_value: ack && approved.includes('high_value_over_2000'),
+      });
+    const changed = (d: Record<string, unknown>) =>
+      (pending.cart_version !== null && cartVersionOf(d) !== pending.cart_version) ||
+      d['total_inr'] !== pending.total_inr;
+    let stale = false;
+    if (pending.cart_version !== null) {
+      const v = await session.callTrusted('view_cart', {});
+      stale = !v.ok || cartVersionOf(v.data) !== pending.cart_version;
+    }
+    let r = await preview(!stale);
+    if (r.ok && !stale && changed(r.data)) {
+      stale = true;
+      // Supersedes the confirmation just issued and leaves fresh challenges for the new order.
+      r = await preview(false);
+    }
     if (!r.ok) {
       emit({
         type: 'tool-failed',
@@ -1769,7 +1842,10 @@ export class GenieAgent {
     });
     if (r.data['status'] !== 'ready') {
       // The cart or total changed meanwhile: present the new challenges from scratch.
-      return `The order changed, so it needs approval again.${this.#offerApprovals(conv, state, r.data, pending.max_total_inr, emit)}`;
+      return `The order changed, so it needs approval again; your earlier approval was for ₹${pending.total_inr} and was not used.${this.#offerApprovals(conv, state, r.data, pending.max_total_inr, emit)}`;
+    }
+    if (stale) {
+      return `The order changed after you were asked, so your approval for ₹${pending.total_inr} was not used. This order needs no extra approval; please check it.${this.#offerFinal(conv, state, r.data, session, emit)}`;
     }
     return `Approved.${this.#offerFinal(conv, state, r.data, session, emit)}`;
   }
@@ -1789,6 +1865,8 @@ export class GenieAgent {
         return `Okay, order ${pending.order_id} stays as it is.`;
       case 'replace_cart':
         return `Okay, I kept your current cart from ${pending.current_restaurant}.`;
+      case 'save_restrictions':
+        return 'Okay, your profile is unchanged. I will still apply it in this conversation only; other conversations, the cart panel on its own and MCP clients will not. You can add it in Settings at any time.';
     }
   }
 
@@ -1805,7 +1883,7 @@ export class GenieAgent {
     userId: string,
     state: GenieState,
     message: string,
-  ): Promise<string | null> {
+  ): Promise<{ note: string; offer: Restrictions | null } | null> {
     const said = detectRestrictions(message);
     if (!hasRestrictions(said)) return null;
     const before = state.restrictions;
@@ -1837,9 +1915,13 @@ export class GenieAgent {
     if (!hasRestrictions(added)) return null;
     const lang = replyLang(message);
     if (!this.deps.restrictions) {
-      return lang === 'en'
-        ? "\n\n(I can't check that restriction against the catalogue on this server, so I won't add dishes or check out while it applies. Add it to your profile in Settings, where every order enforces it.)"
-        : '\n\n(Yeh restriction yahan catalogue se check nahi ho sakti, isliye jab tak yeh lagu hai main cart mein kuch nahi daalunga aur checkout nahi karunga. Ise Settings mein profile mein jodiye.)';
+      return {
+        offer: null,
+        note:
+          lang === 'en'
+            ? "\n\n(I can't check that restriction against the catalogue on this server, so I won't add dishes or check out while it applies. Add it to your profile in Settings, where every order enforces it.)"
+            : '\n\n(Yeh restriction yahan catalogue se check nahi ho sakti, isliye jab tak yeh lagu hai main cart mein kuch nahi daalunga aur checkout nahi karunga. Ise Settings mein profile mein jodiye.)',
+      };
     }
     // Items shown earlier may no longer fit: drop them from what the model may offer.
     if (state.recent.length) {
@@ -1854,7 +1936,7 @@ export class GenieAgent {
         state.recent = [];
       }
     }
-    return restrictionNotice(added, lang === 'en' ? 'en' : lang);
+    return { note: restrictionNotice(added, lang === 'en' ? 'en' : lang), offer: added };
   }
 
   /** The dish ids in the live cart (trusted read). */
@@ -2042,7 +2124,8 @@ export class GenieAgent {
         );
       }
       case 'cancel_order':
-      case 'replace_cart': {
+      case 'replace_cart':
+      case 'save_restrictions': {
         emit({
           type: 'confirmation-required',
           action_id: pending.id,
@@ -2231,10 +2314,22 @@ function pendingQuestion(p: PendingAction): string {
       return `Do you want me to cancel order ${p.order_id}? Reply "yes" to cancel or "no" to keep it.`;
     case 'replace_cart':
       return `Your cart has items from ${p.current_restaurant}. Replace the whole cart with this dish? Reply "yes" to replace or "no" to keep the current cart.`;
+    case 'save_restrictions':
+      return `Save ${restrictionLabel(p)} to your profile, so every order checks it (other conversations, the cart panel and MCP clients too)? Press "Save to my profile" or reply "yes, save it"; reply "no" to keep it to this conversation. Your profile changes only if you confirm.`;
     case 'final_order':
     case 'approvals':
       return '';
   }
+}
+
+function restrictionLabel(p: { allergens: readonly string[]; diet: string | null }): string {
+  const parts = [
+    ...p.allergens.map((a) => a.replace(/_/g, ' ')),
+    ...(p.diet
+      ? [p.diet === 'jain' ? 'Jain diet' : p.diet === 'veg' ? 'vegetarian diet' : 'eggetarian diet']
+      : []),
+  ];
+  return parts.join(', ');
 }
 
 function strOr(v: unknown, d: string): string {

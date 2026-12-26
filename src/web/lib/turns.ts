@@ -29,7 +29,7 @@ export type ActionCard =
   | {
       kind: 'confirm';
       action_id: string;
-      confirm: 'cancel_order' | 'replace_cart';
+      confirm: 'cancel_order' | 'replace_cart' | 'save_restrictions';
       message: string;
     }
   /** Restored from conversation state after a reload (amounts only). */

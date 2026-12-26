@@ -124,6 +124,32 @@ describe('approval reply classifier (deterministic, no LLM)', () => {
     }
   });
 
+  it.each(['yes ਨਹੀਂ', 'yes আমি নিশ্চিত নই', 'yes ஆனால் இல்லை', 'ok لا', 'haan ஆம் இல்லை'])(
+    'text in a script the classifier cannot read never approves %j (A2)',
+    (t) => {
+      for (const kind of ['final_order', 'approvals', 'cancel_order', 'replace_cart'] as const)
+        expect(classifyReply(t, kind)).not.toBe('approve');
+    },
+  );
+
+  it('a profile save is approved only by its own plain words (A1 closure)', () => {
+    for (const t of ['yes', 'yes, save it', 'save it to my profile', 'yes add it', 'haan', 'ok'])
+      expect(classifyReply(t, 'save_restrictions')).toBe('approve');
+    for (const t of [
+      'place my order',
+      'yes cancel it',
+      'is it saved?',
+      'save it? 🤔',
+      'yes but only for today',
+      'add paneer tikka',
+      'no',
+    ])
+      expect(classifyReply(t, 'save_restrictions')).not.toBe('approve');
+    // Saving words do not approve any other action.
+    expect(classifyReply('yes save it', 'final_order')).not.toBe('approve');
+    expect(classifyReply('save it', 'replace_cart')).not.toBe('approve');
+  });
+
   it('never approves a message that also changes something', () => {
     for (const kind of ['final_order', 'approvals', 'cancel_order', 'replace_cart'] as const) {
       expect(classifyReply('yes and make it two', kind)).not.toBe('approve');

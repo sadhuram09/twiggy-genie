@@ -1291,17 +1291,34 @@ function ActionView({
     );
   }
   if (card.kind === 'confirm') {
+    const look = {
+      cancel_order: {
+        icon: 'x',
+        title: 'Cancel this order?',
+        yes: 'Yes, cancel the order',
+        no: 'Keep the order',
+      },
+      replace_cart: {
+        icon: 'cart',
+        title: 'Replace your cart?',
+        yes: 'Replace cart',
+        no: 'Keep my cart',
+      },
+      save_restrictions: {
+        icon: 'shield',
+        title: 'Save to your profile?',
+        yes: 'Save to my profile',
+        no: 'Not now',
+      },
+    }[card.confirm];
     return (
       <section ref={ref} className={`card card-approval ${active ? '' : 'is-inactive'}`}>
         <header className="card-head">
-          <Icon name={card.confirm === 'cancel_order' ? 'x' : 'cart'} />
-          <h3>{card.confirm === 'cancel_order' ? 'Cancel this order?' : 'Replace your cart?'}</h3>
+          <Icon name={look.icon} />
+          <h3>{look.title}</h3>
         </header>
         <p>{card.message}</p>
-        {buttons(
-          card.confirm === 'cancel_order' ? 'Yes, cancel the order' : 'Replace cart',
-          card.confirm === 'cancel_order' ? 'Keep the order' : 'Keep my cart',
-        )}
+        {buttons(look.yes, look.no)}
       </section>
     );
   }

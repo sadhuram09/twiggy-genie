@@ -20,6 +20,16 @@ describe('restrictions stated in chat (A1-04)', () => {
     ['we are jain', [], 'jain'],
     ["I don't eat meat", [], 'veg'],
     ["I'm vegan", ['dairy', 'egg'], 'veg'],
+    // A2: a list of allergens is read as a whole, not only its first item.
+    [
+      'I am allergic to mustard and sesame and shellfish and soy',
+      ['shellfish', 'soy', 'sesame', 'mustard'],
+      null,
+    ],
+    ['allergic to peanuts, cashews and milk', ['dairy', 'peanut', 'tree_nut'], null],
+    ['peanut and sesame allergy', ['peanut', 'sesame'], null],
+    ['मूंगफली और तिल से एलर्जी है', ['peanut', 'sesame'], null],
+    ['avoid egg or fish please', ['egg', 'fish'], null],
   ])('%j → %j %j', (text, allergens, diet) => {
     expect(detectRestrictions(text)).toEqual({ allergens, diet });
   });

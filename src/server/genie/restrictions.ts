@@ -34,11 +34,20 @@ const ALLERGEN_WORDS: Record<string, string> = {
   nuts: 'nuts?',
 };
 
+/** Any allergen word; a list ("mustard, sesame and soy") is read as a whole (A2). */
+const ANY = Object.values(ALLERGEN_WORDS).join('|');
+const JOIN = String.raw`\s*(?:,|&|/|\band\b|\bor\b|\baur\b|और)\s*`;
+/** Earlier items of a list before this word: "allergic to mustard and sesame". */
+const BEFORE = `(?:(?:${ANY})(?![\\p{L}])${JOIN})*`;
+/** Later items of a list after this word: "peanut and sesame allergy". */
+const AFTER = `(?:${JOIN}(?:${ANY})(?![\\p{L}]))*`;
+
 function cuePatterns(a: string): RegExp[] {
-  const x = `(?:${a})`;
+  const x = `${BEFORE}(?:${a})`;
+  const y = `(?:${a})${AFTER}`;
   return [
     new RegExp(String.raw`allerg(?:ic|y)\s+(?:to|from|with)\s+(?:any\s+)?${x}(?![\p{L}])`, 'iu'),
-    new RegExp(String.raw`(?<![\p{L}])${x}\s+(?:allergy|allergies|intolerance|sensitivity)`, 'iu'),
+    new RegExp(String.raw`(?<![\p{L}])${y}\s+(?:allergy|allergies|intolerance|sensitivity)`, 'iu'),
     new RegExp(String.raw`intolerant\s+to\s+${x}(?![\p{L}])`, 'iu'),
     new RegExp(
       String.raw`(?:can'?t|cannot|can not|must not|mustn'?t|don'?t|do not|shouldn'?t)\s+(?:eat|have|take)\s+(?:any\s+)?${x}(?![\p{L}])`,
@@ -48,9 +57,9 @@ function cuePatterns(a: string): RegExp[] {
     new RegExp(String.raw`(?<![\p{L}])no\s+${x}\s+(?:please|for me|today|at all)`, 'iu'),
 
     // Hinglish and Hindi: "peanut se allergy", "dairy nahi kha sakta", "मूंगफली से एलर्जी".
-    new RegExp(String.raw`(?<![\p{L}])${x}\s+(?:se|ki|से|की)\s+(?:allergy|एलर्जी)`, 'iu'),
+    new RegExp(String.raw`(?<![\p{L}])${y}\s+(?:se|ki|से|की)\s+(?:allergy|एलर्जी)`, 'iu'),
     new RegExp(
-      String.raw`(?<![\p{L}])${x}\s+(?:nahi|nahin|नहीं)\s+(?:kha|खा)\s*(?:sakta|sakti|sakte|सकता|सकती|सकते)`,
+      String.raw`(?<![\p{L}])${y}\s+(?:nahi|nahin|नहीं)\s+(?:kha|खा)\s*(?:sakta|sakti|sakte|सकता|सकती|सकते)`,
       'iu',
     ),
   ];
@@ -60,7 +69,7 @@ function cuePatterns(a: string): RegExp[] {
  * ask about a dish ("is it dairy free?"), which is not a restriction (A1-FIX real-model check).
  */
 function weakPatterns(a: string): RegExp[] {
-  const x = `(?:${a})`;
+  const x = `${BEFORE}(?:${a})`;
   return [
     new RegExp(String.raw`(?:without|w/o)\s+(?:any\s+)?${x}(?![\p{L}])`, 'iu'),
     new RegExp(String.raw`(?<![\p{L}])${x}[\s-]?free(?![\p{L}])`, 'iu'),

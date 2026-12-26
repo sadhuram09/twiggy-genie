@@ -184,6 +184,9 @@ export function startServer(opts: StartOptions = {}): void {
               conflicts: (userId, dishIds, extra) =>
                 services.suggestions.restrictionConflicts(userId, dishIds, extra),
               profile: (userId) => services.suggestions.profileRestrictions(userId),
+              save: async (userId, add) => {
+                await services.profiles.addRestrictions(userId, add);
+              },
             },
           }),
           store: genieStore,

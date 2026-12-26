@@ -3,7 +3,11 @@ import { z } from 'zod';
 
 import { canonicalJson, sha256 } from '../auth/crypto.js';
 import { addresses, profiles, restaurants, userAllergens } from '../db/schema.js';
-import { normalizeAllergens } from '../domain/allergens.js';
+import {
+  MAX_ALLERGEN_TERMS,
+  normalizeAllergens,
+  normalizeAllergenTerm,
+} from '../domain/allergens.js';
 import { haversineKm, isValidGeoPoint } from '../domain/eta.js';
 import { paiseToInr } from './money-dto.js';
 import type { ShopperProfile } from '../domain/safety.js';
@@ -19,6 +23,13 @@ import { AllergensInput, CityInput, DietInput, InrAmount } from './inputs.js';
  * Every change bumps the profile version and invalidates outstanding confirmations and
  * approval challenges in the same transaction.
  */
+
+const DIET_STRICTNESS: Readonly<Record<Diet, number>> = {
+  nonveg: 0,
+  eggetarian: 1,
+  veg: 2,
+  jain: 3,
+};
 
 /** Where a delivery goes, frozen into confirmations and orders. */
 export interface AddressSnapshot {
@@ -272,6 +283,46 @@ export class ProfileService {
             .values(patch.allergens.map((term) => ({ userId, term, createdAt: now })));
         }
       }
+      await invalidateCheckout(tx, userId, now);
+      return this.#toDto(tx, await loadShopper(tx, userId, null));
+    });
+  }
+
+  /**
+   * Adds allergens and a stricter diet the user explicitly confirmed in Genie (A1 closure). It
+   * only ever tightens: existing allergens are kept and a looser diet is never written. Same
+   * transaction rules as `updateProfile` (version bump, outstanding checkouts invalidated).
+   */
+  async addRestrictions(
+    userId: string,
+    add: { allergens: readonly string[]; diet: 'eggetarian' | 'veg' | 'jain' | null },
+  ): Promise<ProfileDto> {
+    const now = this.deps.clock();
+    const terms = [...new Set(add.allergens.map((a) => normalizeAllergenTerm(a)))];
+    return withTx(this.deps.db, async (tx) => {
+      const shopper = await loadShopper(tx, userId, 'update');
+      const missing = terms.filter((t) => !shopper.allergenTerms.includes(t));
+      if (shopper.allergenTerms.length + missing.length > MAX_ALLERGEN_TERMS) {
+        throw new DomainError(
+          'VALIDATION_ERROR',
+          `A profile can hold at most ${MAX_ALLERGEN_TERMS} allergens`,
+        );
+      }
+      const diet =
+        add.diet && DIET_STRICTNESS[add.diet] > DIET_STRICTNESS[shopper.profile.diet]
+          ? add.diet
+          : null;
+      if (missing.length === 0 && !diet) return this.#toDto(tx, shopper);
+      if (missing.length > 0) {
+        await tx
+          .insert(userAllergens)
+          .values(missing.map((term) => ({ userId, term, createdAt: now })))
+          .onConflictDoNothing();
+      }
+      await tx
+        .update(profiles)
+        .set({ ...(diet ? { diet } : {}), version: sql`${profiles.version} + 1`, updatedAt: now })
+        .where(eq(profiles.userId, userId));
       await invalidateCheckout(tx, userId, now);
       return this.#toDto(tx, await loadShopper(tx, userId, null));
     });

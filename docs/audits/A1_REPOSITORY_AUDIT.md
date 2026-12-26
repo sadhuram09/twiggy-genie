@@ -1,7 +1,10 @@
 # A1 — Independent repository audit: remediation record
 
 - **Audited commit:** `57ce832` (repository head). Production at the time ran `422b698`; `57ce832` adds documentation only, so the code audited is the code in production.
-- **Remediation commit:** the A1-FIX commit that adds this file (see `git log`). It is not deployed: deployment waits for the owner's approval.
+- **Remediation commits:**
+  - `40770b7`: A1-FIX.
+  - The final release candidate: A1 closure, recorded below, with A2 in `A2_SECURITY_AUDIT.md`.
+  - Neither is deployed; deployment waits for the owner's approval.
 - **Scope:** findings A1-01 to A1-14 from the independent audit. Each was reproduced or refuted independently, from the code and with tests, before anything was changed.
 - **Out of scope (unchanged):**
   - the eight MCP tool contracts (`src/server/mcp/` has no diff)
@@ -175,7 +178,7 @@ The integration tests failed before the fix.
   - 3 of these fail before the fix
 - "A restriction said while a preview waits leaves nothing to approve" already passed before: any non-approval reply invalidates the pending action. It is kept as a regression guard.
 
-**Not done (larger redesign).** Applying a chat-stated restriction outside this conversation would need a profile-level feature with its own consent and UI. That covers other conversations, the cart panel's own add buttons, REST and MCP. The notice tells the user this instead of implying protection.
+**Closed in the final release (see A1 closure).** Genie now offers to save the restriction to the profile, and does so only on explicit approval. Once saved, every channel enforces it. If the user declines, it stays conversation-only, and the notice says so.
 
 ### A1-05 — Allergen claims: dish names as keys, Hindi, and wrong text shown before the correction
 
@@ -361,3 +364,29 @@ Final previews are bound to the cart version by the confirmation (`PREVIEW_STALE
 3. **Lock lease renewal (heartbeat),** with a shared concurrency counter for more than one instance.
 4. **Devanagari allergen terms in the profile,** with a reviewed alias table.
 5. **A server-side message idempotency key,** so a resend after a lost connection can be deduplicated rather than withheld.
+
+## A1 closure (final release hardening, 2026-12-26)
+
+1. **Restrictions across interfaces — fixed by explicit profile confirmation.**
+   - **Problem:** applying a chat-only restriction on every channel would need a new per-user restriction store, used by REST, MCP and the cart panel. That is a redesign.
+   - **Fix:** after a chat restriction is noted, Genie shows a **Save to your profile?** card (`save_restrictions`). Only the button or a typed approval ("yes, save it") writes it, through `ProfileService.addRestrictions`.
+     - The write adds allergens and tightens the diet, never the reverse.
+     - It bumps the profile version and invalidates outstanding checkouts.
+     - A dictated "yes", "no" or an unrelated reply leaves the profile unchanged.
+   - **After saving:** REST, MCP, other conversations and the cart panel refuse conflicting dishes.
+   - **Tests:** 3 integration tests, covering REST `ALLERGEN_CONFLICT` and MCP `ALLERGEN_CONFLICT` after the save, and decline, voice and unrelated reply; plus a classifier unit test.
+   - **Fails before:** there was no card, and the profile stayed unchanged.
+2. **Uncertain placement — verified, no change needed.** The A1-06 tests cover a committed order whose replies were all lost:
+   - the outcome is reported as unknown
+   - the same confirmation is re-offered
+   - a second press returns the same order (`replayed: true`)
+   - exactly one order exists, including under 8 concurrent placements (MCP adversarial 16)
+3. **Stale budget approvals — confirmed defect, fixed.**
+   - **Problem:** an approval card left open in conversation A could acknowledge a newer challenge. Conversation B had issued that challenge for a changed cart. The server's binding matched B's pending challenge, because it was for the current cart.
+   - **Fix:** approvals record the cart version they were asked for. Genie checks it before acknowledging, and checks the priced result after. A changed order is priced again without acknowledgements, which supersedes any confirmation, and is asked again.
+   - **Test:** an integration test, which failed before the fix: a final preview was offered for the changed cart.
+4. **Spending limits — verified.**
+   - Users change the limit through the cart panel (`PUT /api/cart/spending-limit`, session token only).
+   - MCP tools cannot raise it (`SPENDING_LIMIT_LOCKED`, MCP adversarial 08).
+   - Genie clamps every search and preview to it, and chat can only set or lower it (A1-02 tests).
+5. **Previous A1 fixes — no regressions.** The full unit, integration and browser suites pass on the final commit (see `docs/FINAL_RELEASE_REPORT.md`).

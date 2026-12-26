@@ -9,7 +9,8 @@
  */
 
 export type ReplyKind = 'approve' | 'decline' | 'modify' | 'other';
-export type PendingKind = 'final_order' | 'approvals' | 'cancel_order' | 'replace_cart';
+export type PendingKind =
+  'final_order' | 'approvals' | 'cancel_order' | 'replace_cart' | 'save_restrictions';
 
 const words = (s: string): ReadonlySet<string> => new Set(s.trim().split(/\s+/));
 
@@ -32,12 +33,14 @@ const KIND_TOKENS: Readonly<Record<PendingKind, ReadonlySet<string>>> = {
   approvals: words('approve approved confirm confirmed continue accept agree'),
   cancel_order: words('cancel cancelled confirm confirmed approve approved order'),
   replace_cart: words('replace replaced switch cart confirm confirmed approve approved'),
+  save_restrictions: words('save saved add them to profile confirm confirmed approve approved'),
 };
 const KIND_CORE: Readonly<Record<PendingKind, ReadonlySet<string>>> = {
   final_order: words('place confirm confirmed approve approved'),
   approvals: words('approve approved confirm confirmed continue accept agree'),
   cancel_order: words('cancel cancelled confirm confirmed approve approved'),
   replace_cart: words('replace replaced switch confirm confirmed approve approved'),
+  save_restrictions: words('save saved add confirm confirmed approve approved'),
 };
 /** A reply that opens like a question asks something; it never approves ("is it confirmed"). */
 const QUESTION_START = words(`
@@ -48,6 +51,7 @@ const SUBJECT = words('i you we they he she it');
  * Anything other than letters, digits, spaces and plain sentence punctuation (emoji, "❓", "🤔",
  * "?" and other symbols) makes an otherwise affirmative reply ambiguous.
  */
+const OTHER_SCRIPT = /[^\P{L}\p{Script=Latin}\p{Script=Devanagari}]/u;
 const NOT_PLAIN = /[^\p{L}\p{M}\p{N}\s.,!'’"\-\u0964]/u;
 const NEGATION = words(`
   no nope nah not dont don't never stop wait later hold nahi nahin nhi na mat abort cancel
@@ -63,6 +67,8 @@ const CHANGE = words(`
 const CANCEL_WORDS = words('cancel cancelled');
 /** For a pending cart replacement, "replace" / "switch" name the action being approved. */
 const REPLACE_WORDS = words('replace switch');
+/** For a pending profile save, "add" names the action being approved ("yes add it"). */
+const SAVE_WORDS = words('add');
 
 /** Common Devanagari words, so a Hindi reply is read the same way as its Hinglish form. */
 const DEVANAGARI: Readonly<Record<string, string>> = {
@@ -110,12 +116,18 @@ export function tokens(text: string): string[] {
 export function classifyReply(text: string, pending: PendingKind): ReplyKind {
   const raw = text.trim();
   if (raw.length === 0 || raw.length > 200) return 'other';
+  // A2: letters in a script the classifier does not read (Bengali, Gurmukhi, Tamil, Urdu, …)
+  // would otherwise be dropped, so "yes ਨਹੀਂ" ("yes no") looked like a plain "yes".
+  if (OTHER_SCRIPT.test(raw)) return 'other';
   const all = tokens(raw).filter((w) => !FILLER.has(w));
   const isCancel = pending === 'cancel_order';
   const isReplace = pending === 'replace_cart';
+  const isSave = pending === 'save_restrictions';
   // For a pending cancellation, "cancel" is the action being approved, not a refusal.
   const negations = all.filter((w) => NEGATION.has(w) && !(isCancel && CANCEL_WORDS.has(w)));
-  const changes = all.filter((w) => CHANGE.has(w) && !(isReplace && REPLACE_WORDS.has(w)));
+  const changes = all.filter(
+    (w) => CHANGE.has(w) && !(isReplace && REPLACE_WORDS.has(w)) && !(isSave && SAVE_WORDS.has(w)),
+  );
   const hasDigit = all.some((w) => /\d/.test(w));
 
   // Hindi numbers: "do kar do" is "make it two", not "do it"; "ek aur" is "one more".

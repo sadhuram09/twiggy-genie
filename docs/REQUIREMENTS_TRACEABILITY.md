@@ -1,5 +1,7 @@
 # Requirements Traceability
 
+> **Final status (2026-12-26):** the verified final matrix, with evidence for every requirement, is [docs/audits/A3_COMPETITION_COMPLIANCE.md](audits/A3_COMPETITION_COMPLIANCE.md). The tables below are the design-time and per-milestone history.
+
 **Source of requirements:** the organizer's competition brief (kept locally as `docs/COMPETITION_BRIEF.md`; not published until redistribution is confirmed, D37).
 
 **Status:** rows are **Designed, not implemented** (R02) unless marked below.

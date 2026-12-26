@@ -231,6 +231,22 @@ Genuine defects confirmed by reproduction. Full evidence, root causes and tests 
   Each has a small fix; see the audit.
 - **Found during A1-FIX itself:** the real-model check showed the new restriction detection reading "is it dairy free?" as a restriction. It was fixed before commit and has a unit test.
 
+### Final release hardening (2026-12-26: A1 closure and A2 security audit)
+Defects found by adversarial review. Each was confirmed with a test before the fix. Details: `docs/audits/A1_REPOSITORY_AUDIT.md` (A1 closure) and `docs/audits/A2_SECURITY_AUDIT.md`.
+- **F-024 (A2-02):**
+  - **Problem:** an approval card left open in one conversation could acknowledge the newer budget or ₹2,000 challenge another conversation had issued for a changed cart.
+  - **Fix:** approvals are bound to the cart version they were asked for; a changed order is asked again.
+- **F-025 (A2-01):**
+  - **Problem:** "yes" followed by words in a script the classifier does not read (Gurmukhi, Bengali, Tamil, Urdu) counted as approval, because those letters were silently dropped.
+  - **Fix:** such text never approves.
+- **F-026 (A2-03):**
+  - **Problem:** "allergic to mustard and sesame and shellfish" recorded only the first allergen.
+  - **Fix:** lists are read whole.
+- **F-027 (A1 closure):**
+  - **Problem:** a restriction stated in chat protected only that conversation.
+  - **Fix:** Genie now asks to save it to the profile, and saves only on explicit approval. After that, every channel enforces it.
+- **Real-model check:** 13 of 13 targeted checks passed on the final code (`docs/FINAL_RELEASE_REPORT.md`).
+
 ### E-4: The Hinglish language check missed common words (evaluator bug, M7A)
 - Symptom: a reply such as "…se Rasmalai ₹151 … ya … mil jayega. Inme se kaunsa add karoon?" counted 0 Hinglish words (r3 case 212).
 - Fix: the word list in `scripts/eval/official.ts` was widened. Runs r1–r3 were rescored from their raw transcripts with the same list (see docs/M7_BONUS.md). Run r4 used the corrected runner.

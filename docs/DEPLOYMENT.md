@@ -1,5 +1,7 @@
 # Deployment Guide
 
+> **Final release candidate (2026-12-26): waiting for the owner's deploy.** Production still runs `422b698`. The candidate adds A1-FIX (`40770b7`), A1 closure and A2 fixes. It needs **no migration and no new required setting**. The optional `GENIE_MAX_CONCURRENT_TURNS` defaults to 8. See *Final release deployment* below and `docs/FINAL_RELEASE_REPORT.md`.
+
 > **Status (M7B closed, 2026-12-26): commit `422b698` deployed.** `/healthz` reports `422b698` and `/readyz` is ready. The owner's targeted physical retests in Chrome passed (docs/M7_BONUS.md §B).
 >
 > **Earlier status (M7B, 2026-12-26):** commit `cccd78c` deployed and verified remotely. Since 2026-12-26 the server connects as the least-privilege `twiggy_app` role, and the build migrates and seeds as the owner** (results below).
@@ -51,6 +53,28 @@ The owner switched the Render credentials, then used *Save, rebuild, and deploy*
 | Real-Gemini browser flow (`pnpm test:e2e:live`) | Passed in 47.5 s: streaming, MCP trace, dish cards, cart quantity 2, preview, confirmation, order, live tracking. Dish names and prices in the model's reply matched the catalogue. |
 | Exposure | Paths such as `.env`, `.git/config`, the dataset files and source files all return the SPA shell (byte-identical to `/`), never the file. No debug routes. The JS, CSS and source map contain no keys, database host or password; the map lists only `src/web` files, which are public in the repository. |
 | Latency | Cold start after more than 15 minutes idle: 17.8 s for the first request. Warm: 0.17–0.43 s for `/healthz`, `/readyz` and `/`; 0.22 s for an eval token. |
+
+## Final release deployment (owner, manual)
+
+1. In the Render dashboard, open the service, choose **Manual Deploy → Deploy a specific commit**, and enter the release-candidate commit from `docs/FINAL_RELEASE_REPORT.md`.
+   - The build runs `db:migrate` (7 of 7 already applied, so it is a no-op) and the idempotent seed, both as `MIGRATION_DATABASE_URL`.
+   - The runtime stays on `twiggy_app`.
+   - No environment variable must change.
+2. Check that `GET /healthz` reports the new commit and that `GET /readyz` returns 200.
+3. Run the smoke tests against the public URL. Only synthetic users are created.
+
+   ```bash
+   BASE_URL=https://twiggy-genie-knj8.onrender.com pnpm smoke:mcp
+   BASE_URL=https://twiggy-genie-knj8.onrender.com MCP_NEGOTIATION=auto pnpm smoke:mcp
+   BASE_URL=https://twiggy-genie-knj8.onrender.com LIFECYCLE_TIMEOUT_S=480 pnpm smoke:backend
+   BASE_URL=https://twiggy-genie-knj8.onrender.com pnpm smoke:genie   # one real-model message
+   ```
+4. Do the manual acceptance checklist in `docs/FINAL_RELEASE_REPORT.md`.
+5. **Rollback:** use **Manual Deploy → Deploy a specific commit** with `422b698`.
+   - There was no schema change, so the database needs nothing.
+   - Conversations saved by the new version stay readable by `422b698`: the new state fields are optional, and unknown ones are ignored when parsed.
+   - A pending **Save to your profile** card left open at rollback time fails to parse in `422b698` and that conversation's state resets. Carts, orders and profiles are unaffected.
+   - After a rollback, restrictions said only in chat are no longer applied in those conversations, because `422b698` has no such field. Restrictions saved to profiles stay enforced everywhere.
 
 ## Topology (free staging, owner-approved: no paid plans, no card)
 

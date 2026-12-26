@@ -15,6 +15,7 @@ import {
   evalToken,
   userIdOf,
 } from './commerce-harness.js';
+import { connect, fail } from './mcp-helpers.js';
 
 /**
  * Genie orchestration with a deterministic scripted model (no LLM provider): every tool call
@@ -435,6 +436,93 @@ describe('A1-03: stated limits in more forms become server-enforced; ambiguity a
   });
 });
 
+describe('A1 closure: a chat restriction reaches every channel only through an explicit profile save', () => {
+  const said = (events: GenieEvent[]) =>
+    of(events, 'text-delta')
+      .map((e) => e.text)
+      .join('');
+  const profileAllergens = async (token: string) =>
+    (await call(h, 'GET', '/api/profile', { token })).body.profile.allergens as string[];
+  const restAdd = (token: string) =>
+    call(h, 'POST', '/api/cart/items', {
+      token,
+      body: { dish_id: DAIRY, quantity: 1, mode: 'set' },
+    });
+
+  it('the save card approved on screen puts it in the profile; REST and MCP then refuse the dish', async () => {
+    const { uid, conv, token } = await user();
+    llm.script({ text: 'Okay.' });
+    const first = await turn(uid, conv, "I'm allergic to dairy");
+    const card = of(first, 'confirmation-required')[0];
+    expect(card?.kind).toBe('save_restrictions');
+    expect(said(first)).toMatch(/Save dairy to your profile.*changes only if you confirm/);
+    expect(await profileAllergens(token)).toEqual([]); // nothing saved silently
+    const done = await approve(uid, conv, card!.action_id);
+    expect(said(done)).toMatch(/Saved to your profile: dairy/);
+    expect(await profileAllergens(token)).toEqual(['dairy']);
+    // Every other channel now enforces it through the profile.
+    const rest = await restAdd(token);
+    expect(rest.status).toBe(422);
+    expect(rest.body.error.code).toBe('ALLERGEN_CONFLICT');
+    const client = await connect(base.url, token);
+    try {
+      const err = await fail(client, 'add_to_cart', { dish_id: DAIRY, quantity: 1, mode: 'set' });
+      expect(err.code).toBe('ALLERGEN_CONFLICT');
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('a typed "yes, save it" saves; only tightening is written', async () => {
+    const { uid, conv, token } = await user();
+    llm.script({ text: 'Okay.' });
+    await turn(uid, conv, 'we are jain and allergic to peanuts');
+    const done = await turn(uid, conv, 'yes, save it');
+    expect(said(done)).toMatch(/Saved to your profile: peanut, Jain diet/);
+    const profile = (await call(h, 'GET', '/api/profile', { token })).body.profile;
+    expect(profile.allergens).toEqual(['peanut']);
+    expect(profile.diet).toBe('jain');
+  });
+
+  it('"no", a dictated "yes" and an unrelated reply leave the profile unchanged', async () => {
+    const declined = await user();
+    llm.script({ text: 'Okay.' });
+    await turn(declined.uid, declined.conv, "I'm allergic to dairy");
+    const no = await turn(declined.uid, declined.conv, 'no');
+    expect(said(no)).toMatch(/profile is unchanged.*this conversation only/);
+    expect(await profileAllergens(declined.token)).toEqual([]);
+    expect((await restAdd(declined.token)).status).toBe(200); // the profile has no dairy rule
+    // ...but this conversation still refuses it at preview.
+    const ev: GenieEvent[] = [];
+    await g.agent.requestPreview(declined.uid, declined.conv, (e) => ev.push(e));
+    expect(of(ev, 'preview')).toHaveLength(0);
+
+    const voice = await user();
+    llm.script({ text: 'Okay.' });
+    await turn(voice.uid, voice.conv, "I'm allergic to dairy");
+    const spoken: GenieEvent[] = [];
+    await g.agent.sendMessage(
+      voice.uid,
+      voice.conv,
+      'yes',
+      (e) => spoken.push(e),
+      undefined,
+      'voice',
+    );
+    expect(of(spoken, 'confirmation-required')[0]?.kind).toBe('save_restrictions');
+    expect(await profileAllergens(voice.token)).toEqual([]);
+
+    const other = await user();
+    llm.script({ text: 'Okay.' }, { text: 'Here are some options.' });
+    const first = await turn(other.uid, other.conv, "I'm allergic to dairy");
+    await turn(other.uid, other.conv, 'show me biryani');
+    await expect(
+      approve(other.uid, other.conv, of(first, 'confirmation-required')[0]!.action_id),
+    ).rejects.toMatchObject({ code: 'NO_PENDING_ACTION' });
+    expect(await profileAllergens(other.token)).toEqual([]);
+  });
+});
+
 describe('A1-04: restrictions stated in chat are enforced for the rest of the conversation', () => {
   const said = (events: GenieEvent[]) =>
     of(events, 'text-delta')
@@ -626,6 +714,37 @@ describe('A1-07: an approval applies only to the cart it was asked about', () =>
     expect(of(approved, 'preview')).toHaveLength(0); // no final preview on the old approval
     expect(said(approved)).toMatch(/The order changed, so it needs approval again/);
     expect(of(approved, 'approval-required')[0]?.total_inr).toBeGreaterThan(card!.total_inr);
+    expect(await orders(uid)).toHaveLength(0);
+  });
+});
+
+describe('A1 closure: an old budget approval never authorises a newer challenge', () => {
+  const said = (events: GenieEvent[]) =>
+    of(events, 'text-delta')
+      .map((e) => e.text)
+      .join('');
+  it('a stale approval card from conversation A does not acknowledge the challenge conversation B got for a changed cart', async () => {
+    const { uid, conv, token } = await user(); // default budget ₹500
+    llm.script(...addAndPreview(OVER_BUDGET), { text: 'This is above your budget.' });
+    const first = await turn(uid, conv, 'order the big bowl');
+    const stale = of(first, 'approval-required')[0];
+    expect(stale?.challenge.code).toBe('over_default_budget');
+    // Conversation B: the cart changes and a new preview issues a new challenge for it.
+    const convB = (await g.store.create(uid)).id;
+    await call(h, 'PATCH', `/api/cart/items/${OVER_BUDGET}`, { token, body: { quantity: 2 } });
+    const inB: GenieEvent[] = [];
+    await g.agent.requestPreview(uid, convB, (e) => inB.push(e));
+    const fresh = of(inB, 'approval-required')[0];
+    expect(fresh?.total_inr).toBeGreaterThan(stale!.total_inr);
+    // The old card in A is pressed: it must not stand in for B's newer challenge.
+    const pressed = await approve(uid, conv, stale!.action_id);
+    expect(of(pressed, 'preview')).toHaveLength(0);
+    expect(said(pressed)).toMatch(/needs approval again; your earlier approval .* was not used/);
+    expect(of(pressed, 'approval-required')[0]?.total_inr).toBe(fresh!.total_inr);
+    // Nothing on the server was acknowledged by the stale press.
+    const acked = await h.db.sql<{ n: number }[]>`
+      select count(*)::int as n from approval_challenges where user_id = ${uid} and status = 'acknowledged'`;
+    expect(acked[0]?.n).toBe(0);
     expect(await orders(uid)).toHaveLength(0);
   });
 });

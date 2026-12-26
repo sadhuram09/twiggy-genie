@@ -47,11 +47,31 @@ flowchart LR
 | Manual browsing (no AI) | `POST /api/search` → `MenuService.search` | Profile diet, allergens and city; `is_open`; spending limit. Filters can only tighten them. |
 | Cart | `/api/cart/*` or MCP `add_to_cart` / `view_cart` → `CartService` | Every add is re-checked. One restaurant per cart. Row-locked versioned changes. |
 | Checkout | `preview_order` issues a single-use confirmation, bound to the cart version, profile, lines, address and total. `place_order` consumes it in one transaction. | Diet and allergen violations block checkout and are never turned into approvals. An order over the default budget needs a separate approval, as does an order above ₹2,000. |
-| Genie turn | `POST /api/genie/conversations/:id/messages` (SSE) → model with 7 tools (no `place_order`) → `/mcp` | The spending limit is taken from the user's own words. A pending action is resolved only by the deterministic approval classifier or the on-screen buttons, never by the model. |
+| Genie turn | `POST /api/genie/conversations/:id/messages` (SSE) → model with 7 tools (no `place_order`) → `/mcp` | See *Genie safety semantics* below. A pending action is resolved only by the deterministic approval classifier or the on-screen buttons, never by the model. |
 | Tracking | `GET /api/orders/:id/events` (SSE) or MCP `track_order` | Owner only. The lifecycle is simulated and labelled as simulated. |
 | Suggestions | `GET /api/suggestions` | Uses only the user's own delivered orders, rechecked each time; the user can opt out. Time-of-day picks use the city's local time. |
 
 **MCP tools.** The 8 tools are: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`. Contracts: `docs/M3_MCP_SERVER.md` and `research/R02_TOOL_SCHEMAS.json`.
+
+## Genie safety semantics (final release)
+
+Each rule lives in trusted code. The audit records are in `docs/audits/`.
+
+- **One spending limit.**
+  - The cart's order limit (`carts.explicit_limit_paise`) is the only limit, and checkout enforces it for the web app, Genie and MCP alike.
+  - A limit in the user's own words (English, Hinglish, Hindi, spoken numbers) sets or lowers it. If the amount is ambiguous, Genie asks.
+  - Neither chat nor an MCP tool can raise it (`SPENDING_LIMIT_LOCKED`). Only the user's cart-panel control, with a session token, can.
+- **Restrictions stated in chat.**
+  - Allergens and stricter diets said in chat are enforced in that conversation, through the profile's rule engine: search, menus, add, preview and placement.
+  - Genie then offers a **Save to your profile** card. Only an explicit approval (the button, or a typed reply) writes them, and only by adding allergens or tightening the diet.
+  - Once saved, REST, the cart panel, other conversations and MCP clients enforce them too.
+- **Approvals are bound to what the user saw.**
+  - Approval words are specific to the pending action. Questions, conditions, emoji and text in unread scripts never approve.
+  - A dictated "yes" never acts.
+  - Budget and ₹2,000 approvals are bound to the cart version they were asked for. A cart replacement is checked against the cart version under the row lock.
+- **Unknown outcomes.** If a placement whose replies were lost cannot be confirmed, Genie says the outcome is unknown and re-offers the same idempotent confirmation, so the order can never be placed twice. The browser checks delivery before offering a resend.
+- **Allergen claims.** Replies are held back one sentence. A sentence claiming an allergen is absent is replaced unless the catalogue backs it; facts are keyed by dish id.
+- **Capacity.** `GENIE_MAX_CONCURRENT_TURNS` (default 8) caps the model turns running at once. The turn lock is released only by the lease that took it.
 
 ## Model chain (Genie)
 

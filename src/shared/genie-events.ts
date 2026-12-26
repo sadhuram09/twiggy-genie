@@ -152,7 +152,7 @@ export const GenieEvent = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('confirmation-required'),
     action_id: z.string(),
-    kind: z.enum(['cancel_order', 'replace_cart']),
+    kind: z.enum(['cancel_order', 'replace_cart', 'save_restrictions']),
     message: z.string(),
   }),
   z.object({

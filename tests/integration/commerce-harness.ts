@@ -196,6 +196,9 @@ export async function createHarness(
           conflicts: (userId, dishIds, extra) =>
             services.suggestions.restrictionConflicts(userId, dishIds, extra),
           profile: (userId) => services.suggestions.profileRestrictions(userId),
+          save: async (userId, add) => {
+            await services.profiles.addRestrictions(userId, add);
+          },
         },
       });
     const vault = new ConfirmationVault(() => clock.now().getTime());
