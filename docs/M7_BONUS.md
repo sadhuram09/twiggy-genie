@@ -118,7 +118,7 @@ Integration test: *with no language model at all, manual cart + Review order + c
   - The composer marks any draft that dictation filled, even after edits, and sends it with `input: "voice"`.
   - The server then never treats it as approval. For an open order preview, budget approval, cancellation or cart replacement, a spoken "yes" / "haan" / "हाँ" shows the same card again. It says the on-screen button is needed, and only that button carries the action out.
   - Conditional, change and "no" replies work as they do when typed. An exact *typed* "yes" still confirms, as documented.
-- Before M7B V-001 this was not enforced: a dictated "yes place my order" placed the order during the owner's physical test (docs/walkthrough/EVAL_FAILURE_LOG.md F-013).
+- Before M7B V-001 this was not enforced: a dictated "yes place my order" placed the order during the owner's physical test (docs/walkthrough/EVAL_FAILURE_LOG.md F-013). The fix (`422b698`) passed the owner's physical retest in Chrome on production.
 - The voice mark is reported by the browser. It protects honest users from a misheard or casual spoken "yes". It is not a security boundary against a modified client, which could press the on-screen Confirm anyway.
 
 **Fallbacks.**
@@ -139,7 +139,8 @@ Integration test: *with no language model at all, manual cart + Review order + c
 | Browser | How | Result |
 |---|---|---|
 | Chromium (Playwright, desktop) | Scripted `SpeechRecognition` and `speechSynthesis` (5 browser tests) | Pass |
-| Chrome with a real microphone (version and OS not reported) | Physical test by the owner on production commit `cccd78c`, 2026-12-26 | **Passed:** English recognition; Hindi recognition and understanding; Hinglish voice ordering; multi-turn ordering and quantity changes; conditional voice approval ("haan lekin teekha kam" placed nothing and produced a fresh preview); read-aloud; Stop speaking (stopped at once); an empty recording sent nothing; repeated recording; microphone permission denied and then recovered. **Failed:** a dictated "yes place my order" placed the order without the on-screen Confirm (V-001, fixed after `a9df115`; **physical retest pending** after deploy). |
+| Chrome with a real microphone (version and OS not reported) | Physical test by the owner on production commit `cccd78c`, 2026-12-26 | **Passed:** English recognition; Hindi recognition and understanding; Hinglish voice ordering; multi-turn ordering and quantity changes; conditional voice approval ("haan lekin teekha kam" placed nothing and produced a fresh preview); read-aloud; Stop speaking (stopped at once); an empty recording sent nothing; repeated recording; microphone permission denied and then recovered. **Failed:** a dictated "yes place my order" placed the order without the on-screen Confirm (V-001, fixed in `422b698`). |
+| Chrome with a real microphone (version and OS not reported) | Targeted physical retest by the owner on production commit `422b698`, 2026-12-26 | **Passed:** a dictated "yes place my order" placed nothing and showed the Confirm card again; the on-screen Confirm placed the order; a typed "yes" confirmed; the over-limit warning after a quantity change; budget labels naming the stated limit; the tested allergen-information flow. |
 | Edge, Safari/iOS, Firefox, Android Chrome | Not tested | Unverified. Firefox is expected to show the disabled microphone with its explanation. |
 
 ## C. Hinglish and Indian English
@@ -253,7 +254,7 @@ Dishes that no longer fit are left out and counted ("2 earlier dishes no longer 
   - both live browser tests passed
   - details in DEPLOYMENT.md
 
-**M7B physical-test fixes (V-001 to V-004, 2026-12-26, not yet deployed):**
+**M7B physical-test fixes (V-001 to V-004): deployed as `422b698` on 2026-12-26 and physically retested by the owner in Chrome (all targeted retests passed):**
 - Tests: unit 395, integration 223, browser 32 passed (3 screenshot tests skipped).
 - Local smoke tests: MCP 23/23, Genie 7/7, backend 11/11.
 - Lint, types, format, build, migration drift and scans are clean; `src/server/mcp` is unchanged.
@@ -262,6 +263,10 @@ Dishes that no longer fit are left out and counted ("2 earlier dishes no longer 
   - Sample 2: 8 of 10 passed. A4 and A5 hit Gemini 3.5 Flash-Lite's daily request limit, so they are infrastructure results; A4 passed its checks only because the reply was the quota message, so it is not a behaviour pass.
   - Further real-model runs, including the Hinglish suite, were stopped so that production's shared quota was not used up.
   - These are two samples, not a rerun of the 40 official intents.
+- **Observed in production during the physical retest:**
+  - A Genie turn on Gemini 3.1 Flash-Lite, the second model in the chain, ran for 49 seconds and made one MCP tool call.
+  - It ended with the timeout message shown to the user, because the turn limit (`GENIE_TURN_TIMEOUT_MS`) defaults to 45 s.
+  - This is provider latency on the free tier, not a code change; nothing was modified for it. The model chain does not guarantee availability or response time.
 
 ## M7B release hardening (2026-12-25)
 

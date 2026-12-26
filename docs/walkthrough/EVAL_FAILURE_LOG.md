@@ -197,6 +197,16 @@ Result: failed searches went from 18 to 0, tool calls per task from 4.47 to 3.45
   - The note under the cards now says the labels compare one portion's price with the limit, and that the order total must also stay within it.
 - Tests: unit for precedence. Browser: profile ₹500 plus "under 300" gives only "Within your ₹300 limit" labels and the per-portion note; this fails on the old function.
 
+### Physical retest (2026-12-26, production `422b698`, Chrome, by the owner)
+V-001 to V-004 were retested on production after the deploy, and all targeted retests passed:
+- **V-001:** a dictated "yes place my order" placed nothing, and the on-screen Confirm placed the order.
+- **Typed confirmation:** a typed "yes" still confirmed.
+- **V-003:** the over-limit warning appeared after a quantity change.
+- **V-004:** the budget labels named the stated limit.
+- **V-002:** the tested allergen-information flow passed. This shows that flow was right; it does not show the model can never state a wrong allergen. Wrong allergen text can still stream before the correction appears (F-014, Limits).
+
+Also observed in that session, with no change made: a Gemini 3.1 Flash-Lite turn ran 49 s with one MCP tool call and ended with the timeout message (45 s turn limit). This is free-tier provider latency.
+
 ### Observations from the same session (not defects)
 - **Replacement spice level.** The conditional "haan lekin teekha kam" led the model to Paneer Butter Masala (D1206) at ₹231. The catalogue records spice level 1, against 4 for Kadai Paneer (Combo), D1216. The claim was true for this dish, but nothing enforces that a "less spicy" swap has a lower recorded spice level.
 - **English after Hindi.** An English follow-up got a Hindi reply, and in the same session English messages got Hinglish replies. This contradicts the documented policy ("English → English"). Cause: the per-turn language hint existed only for Hinglish and Hindi. Targeted fix: a clearly English message (three or more English words) now gets an English hint. Short replies such as "ok" or a dish name keep the conversation's language.

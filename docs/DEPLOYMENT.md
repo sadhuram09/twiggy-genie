@@ -1,6 +1,8 @@
 # Deployment Guide
 
-> **Status (M7B, 2026-12-26): commit `cccd78c` deployed and verified remotely. Since 2026-12-26 the server connects as the least-privilege `twiggy_app` role, and the build migrates and seeds as the owner** (results below).
+> **Status (M7B closed, 2026-12-26): commit `422b698` deployed.** `/healthz` reports `422b698` and `/readyz` is ready. The owner's targeted physical retests in Chrome passed (docs/M7_BONUS.md §B).
+>
+> **Earlier status (M7B, 2026-12-26):** commit `cccd78c` deployed and verified remotely. Since 2026-12-26 the server connects as the least-privilege `twiggy_app` role, and the build migrates and seeds as the owner** (results below).
 >
 > **Earlier status (M7B, 2026-12-25):** commit `b5520e5` deployed and verified remotely.
 >

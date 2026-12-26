@@ -27,7 +27,7 @@ Other clients are untested.
 - There is no uptime guarantee and no keep-alive pinging (see [DEPLOYMENT](docs/DEPLOYMENT.md)).
 - Orders and delivery are **simulated**.
 
-> **Project status: release candidate (M7B), feature-frozen.** Production runs commit `cccd78c` with a least-privilege database role at runtime (verified 2026-12-26; see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)). Implemented and tested:
+> **Project status: release candidate (M7B), feature-frozen.** Production runs commit `422b698` with a least-privilege database role at runtime. M7B is closed: the deployment was verified on 2026-12-26 and the owner's physical voice retests in Chrome passed (see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) and [docs/M7_BONUS.md](docs/M7_BONUS.md) §B). Implemented and tested:
 > - the commerce backend
 > - the eight-tool MCP server
 > - the Genie agent, with a Gemini → Groq model chain
@@ -204,6 +204,7 @@ Reproduce: `EVAL_BASE=http://127.0.0.1:3000 pnpm eval:official`. This needs the 
 - **Free hosting.** Render Free sleeps after 15 idle minutes (cold start measured at 17.8 s, up to about a minute). There is no uptime guarantee. Neon Free allows 100 CU-hours a month.
 - **AI capacity is shared and free-tier.** Gemini allows about 500 requests a day for each of the two models, and the Groq fallback 100 requests and 200K tokens a day. That is roughly 400–500 Genie turns a day across all users. When it is used up, Genie says so at once. Manual browsing, the cart, checkout, tracking and MCP all keep working.
 - **Groq fallback.** `openai/gpt-oss-120b` is slower under its 8K tokens/min limit (about one ordering turn a minute). It sometimes answers Hinglish in English.
+- **Provider latency and timeouts.** Free-tier models can be slow. In production, a Gemini 3.1 Flash-Lite turn with one tool call ran for 49 s and ended with the timeout message, because the turn limit is 45 s by default. Neither availability nor response time is guaranteed.
 - **Results vary.** Real-model results vary between runs (Hinglish 10–12 of 12 across runs). Only the 10-intent subset was rerun after M6; the 40-intent table is the M6 result for its commit.
 - **Data limits.** The catalogue does not record fish, sesame or mustard, so dishes cannot be confirmed free of them and Genie refuses those orders. There are no meal-time tags; time-of-day picks use Twiggy's own cuisine mapping.
 - **Voice.**
