@@ -24,6 +24,7 @@ DURATION=${BENCH_DURATION:-30}
 WARMUP=${BENCH_WARMUP:-5}
 OUT=${BENCH_OUT:-bench/results}
 NODE=$(command -v node)
+LOGS=$(mktemp -d) # server logs stay out of the result folder (and out of git status)
 
 fresh_db() {
   psql "$ADMIN" -qc "drop database if exists $DB_NAME" -c "create database $DB_NAME"
@@ -36,7 +37,7 @@ fresh_db() {
 start_server() {
   # env -i: no model keys, no .env, no production URLs reach the server.
   env -i HOME="$HOME" DATABASE_URL="$DB_URL" NODE_ENV=production HOST=127.0.0.1 PORT="$PORT" \
-    LOG_LEVEL=warn "$NODE" dist/server/main.js > "$OUT/.server-$1.log" 2>&1 &
+    LOG_LEVEL=warn "$NODE" dist/server/main.js > "$LOGS/server-$1.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 60); do
     curl -fsS "http://127.0.0.1:$PORT/readyz" > /dev/null 2>&1 && return 0
@@ -76,5 +77,5 @@ for rep in $(seq 1 "$REPEATS"); do
     --label "$LABEL-empty-sweep-$rep" --out "$OUT"
 done
 stop_server
-rm -f "$OUT"/.server-*.log
+rm -rf "$LOGS"
 echo "results in $OUT/$LABEL-*.jsonl"

@@ -1,0 +1,61 @@
+-- sweep candidate selection
+Limit (actual rows=200 loops=1)
+  Buffers: shared hit=58
+  ->  Sort (actual rows=200 loops=1)
+        Sort Key: placed_at
+        Sort Method: top-N heapsort  Memory: 42kB
+        Buffers: shared hit=58
+        ->  Seq Scan on orders (actual rows=501 loops=1)
+              Filter: (status <> ALL ('{DELIVERED,CANCELLED}'::order_status[]))
+              Buffers: shared hit=55
+Planning:
+  Buffers: shared hit=213
+-- order row lock (one per active order per sweep)
+LockRows (actual rows=1 loops=1)
+  Buffers: shared hit=5
+  InitPlan 1 (returns $0)
+    ->  Limit (actual rows=1 loops=1)
+          Buffers: shared hit=1
+          ->  Seq Scan on orders orders_1 (actual rows=1 loops=1)
+                Buffers: shared hit=1
+  ->  Index Scan using orders_pkey on orders (actual rows=1 loops=1)
+        Index Cond: (id = $0)
+        Buffers: shared hit=4
+Planning:
+  Buffers: shared hit=205
+-- confirmation invalidation (every cart change and preview)
+Update on confirmations (actual rows=0 loops=1)
+  Buffers: shared hit=3
+  ->  Index Scan using confirmations_one_issued_per_user on confirmations (actual rows=0 loops=1)
+        Index Cond: (user_id = 'f33f52e9-e62e-406c-916d-593d97da2907'::uuid)
+        Filter: (status = 'issued'::confirmation_status)
+        Buffers: shared hit=3
+Planning:
+  Buffers: shared hit=127
+-- order history list
+Limit (actual rows=20 loops=1)
+  Buffers: shared hit=29
+  ->  Sort (actual rows=20 loops=1)
+        Sort Key: placed_at DESC
+        Sort Method: quicksort  Memory: 51kB
+        Buffers: shared hit=29
+        ->  Bitmap Heap Scan on orders (actual rows=26 loops=1)
+              Recheck Cond: (user_id = 'f33f52e9-e62e-406c-916d-593d97da2907'::uuid)
+              Heap Blocks: exact=24
+              Buffers: shared hit=26
+              ->  Bitmap Index Scan on orders_user_placed_idx (actual rows=33 loops=1)
+                    Index Cond: (user_id = 'f33f52e9-e62e-406c-916d-593d97da2907'::uuid)
+                    Buffers: shared hit=2
+Planning:
+  Buffers: shared hit=223
+-- bearer token lookup (every authenticated request)
+Index Scan using auth_tokens_token_hash_key on auth_tokens (actual rows=1 loops=1)
+  Index Cond: (token_hash = $0)
+  Buffers: shared hit=3
+  InitPlan 1 (returns $0)
+    ->  Limit (actual rows=1 loops=1)
+          Buffers: shared hit=1
+          ->  Seq Scan on auth_tokens auth_tokens_1 (actual rows=1 loops=1)
+                Buffers: shared hit=1
+Planning:
+  Buffers: shared hit=109

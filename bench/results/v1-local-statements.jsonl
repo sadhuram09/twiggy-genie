@@ -1,0 +1,7 @@
+{"type":"statements_per_request","label":"v1-local","step":"search","requests":50,"statements_per_request":5.10}
+{"type":"statements_per_request","label":"v1-local","step":"menu","requests":50,"statements_per_request":4.06}
+{"type":"statements_per_request","label":"v1-local","step":"cart_view","requests":50,"statements_per_request":6.06}
+{"type":"statements_per_request","label":"v1-local","step":"cart_set","requests":50,"statements_per_request":13.32}
+{"type":"statements_per_request","label":"v1-local","step":"preview","requests":50,"statements_per_request":17.08}
+{"type":"statements_per_request","label":"v1-local","step":"place_cycle_3_requests","requests":50,"statements_per_request":89.60}
+{"type":"statements_per_request","label":"v1-local","step":"profile","requests":50,"statements_per_request":16.38}
