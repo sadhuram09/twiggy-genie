@@ -34,7 +34,7 @@ const { values: arg } = parseArgs({
     repeats: { type: 'string', default: '3' },
     warmup: { type: 'string', default: '5' },
     duration: { type: 'string', default: '30' },
-    'pace-ms': { type: 'string', default: '1500' },
+    'pace-ms': { type: 'string', default: '2000' },
     idle: { type: 'string', default: '30' },
     label: { type: 'string', default: 'run' },
     out: { type: 'string', default: 'bench/results' },

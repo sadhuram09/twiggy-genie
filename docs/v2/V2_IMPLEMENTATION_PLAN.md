@@ -50,7 +50,7 @@ Total without group ordering: about 40–56 d.
 - **Success criteria:**
   - 0 wrong "nothing was ordered" replies across all fault scenarios.
   - A placement that resumes after a restart creates exactly one order (an assertion on the unique constraint).
-- **Rollback:** unset the key, and the vault falls back to memory. The table can stay, because it is unused.
+- **Rollback:** unset the key, and the vault falls back to memory. The table can stay, because it is unused. **Reconciliation of uncertain placements (K-01) has no switch.** A rollback must never bring back the wrong "nothing was ordered" reply (V2.1 rule: a switch never reopens a known critical defect).
 
 ### V2.3 Distributed state (WS2)
 
