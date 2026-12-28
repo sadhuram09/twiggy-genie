@@ -37,6 +37,7 @@ fresh_db() {
 }
 start_server() { # $1 = extra node flags, $2 = SIM_TIME_SCALE
   env -i HOME="$HOME" DATABASE_URL="$DB_URL" NODE_ENV=production HOST=127.0.0.1 PORT="$PORT" \
+    GENIE_VAULT_KEYS="bench:$(openssl rand -base64 32)" GENIE_VAULT_ACTIVE_KEY_ID=bench \
     LOG_LEVEL=warn SIM_TIME_SCALE="${2:-0.1}" "$NODE" $1 dist/server/main.js > "$WORK/server.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 60); do curl -fsS "$BASE/readyz" > /dev/null 2>&1 && return 0; sleep 0.5; done

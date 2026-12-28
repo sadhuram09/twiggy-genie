@@ -14,7 +14,7 @@ import { DEFAULT_LIMITS } from './genie/agent.js';
 import type { GenieProvider } from './genie/provider.js';
 import { modelChain, resolveProvider } from './genie/provider.js';
 import { ConversationStore } from './genie/store.js';
-import { ConfirmationVault } from './genie/vault.js';
+import { chooseVault, createVault } from './genie/vault-config.js';
 import { createMcpRoute, createUnavailableMcpRoute } from './mcp/http.js';
 import { createMcpEndpoint } from './mcp/server.js';
 
@@ -140,12 +140,23 @@ export function startServer(opts: StartOptions = {}): void {
   const genieStore = db
     ? new ConversationStore(db, () => new Date(), config.GENIE_RETENTION_DAYS)
     : null;
+  // V2.2: decided before anything listens, so a bad key configuration stops startup.
+  const vaultChoice = chooseVault(config);
+  const genieVault =
+    db && genieStore
+      ? createVault(vaultChoice, db, () => new Date(), logger.child({ component: 'genie' }))
+      : null;
   const genie =
-    services && genieStore
+    services && genieStore && genieVault
       ? {
           agent: new GenieAgent({
             store: genieStore,
-            vault: new ConfirmationVault(),
+            vault: genieVault,
+            outcomes: {
+              ref: (userId, confirmationId) =>
+                services.checkout.confirmationRef(userId, confirmationId),
+              outcome: (userId, ref, o) => services.checkout.confirmationOutcome(userId, ref, o),
+            },
             mcpUrl: config.GENIE_MCP_URL ?? `http://127.0.0.1:${config.PORT}/mcp`,
             issueToken: async (userId) => {
               const t = await services.auth.issueToken(userId, 'genie');
@@ -206,6 +217,11 @@ export function startServer(opts: StartOptions = {}): void {
       ?.purgeAllExpired()
       .catch((error: unknown) =>
         logger.warn('genie retention purge failed', { error: describeDbError(error) }),
+      );
+    genieVault
+      ?.purgeExpired()
+      .catch((error: unknown) =>
+        logger.warn('genie vault purge failed', { error: describeDbError(error) }),
       );
   }, TOKEN_PURGE_MS);
   genieRetention.unref();

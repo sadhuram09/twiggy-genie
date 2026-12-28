@@ -39,7 +39,10 @@ Total without group ordering: about 40–56 d.
 
 **Success criteria:** three baseline runs are recorded, with the spread reported.
 
-### V2.2 Durable confirmations (WS1)
+### V2.2 Durable confirmations (WS1) — done (see `V2_2_DURABLE_CONFIRMATIONS.md`)
+
+As built, two points differ from the plan below: a missing key in production stops startup (no silent fallback), and the outcome check withdraws an unplaced confirmation before any "nothing was ordered".
+
 
 - **Migration:** add `genie_held_confirmations`, and add `confirmation_row_id` to the `final_order` pending state (optional, so old state still parses).
 - **Vault:** a `DurableVault` with the same interface as `ConfirmationVault`; `put`, `take` and `restore` work in a transaction. When `GENIE_VAULT_KEY_*` is not set, the in-memory vault is used.

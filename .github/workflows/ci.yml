@@ -75,6 +75,12 @@ jobs:
             console.log(JSON.stringify({ first: [a.restaurants, a.dishes], second: [b.restaurants, b.dishes] }));
             process.exit(ok ? 0 : 1);'
       - run: pnpm build
+      - name: Ephemeral Genie vault key (V2.2; generated per run, never stored)
+        run: |
+          key=$(openssl rand -base64 32)
+          echo "::add-mask::$key"
+          echo "GENIE_VAULT_KEYS=ci:$key" >> "$GITHUB_ENV"
+          echo "GENIE_VAULT_ACTIVE_KEY_ID=ci" >> "$GITHUB_ENV"
       - name: Production smoke test (no database)
         run: |
           NODE_ENV=production HOST=127.0.0.1 PORT=3000 node dist/server/main.js &

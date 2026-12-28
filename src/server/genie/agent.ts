@@ -35,6 +35,8 @@ import type { GenieState, PendingAction, RecentItem } from './state.js';
 import type { ConversationStore, LockedConversation } from './store.js';
 import { MAX_MESSAGE_CHARS } from './store.js';
 import type { ConfirmationVault } from './vault.js';
+import type { ConfirmationOutcome } from '../commerce/checkout.js';
+import type { PlacedOrderDto } from '../commerce/orders.js';
 import {
   TOOL_LABELS,
   cartVersionOf,
@@ -93,9 +95,24 @@ export const DEFAULT_LIMITS: GenieLimits = {
   maxConcurrentTurns: 8,
 };
 
+/**
+ * V2.2 (K-01): read-only access to the order outcome of a confirmation, in process. It is the only
+ * basis on which Genie may say that nothing was ordered, and it has no switch.
+ */
+export interface GenieOutcomes {
+  /** Row id of the user's confirmation for a confirmation id (null if there is none). */
+  ref(userId: string, confirmationId: string): Promise<string | null>;
+  outcome(
+    userId: string,
+    confirmationRef: string,
+    opts: { settle: boolean },
+  ): Promise<ConfirmationOutcome>;
+}
+
 export interface GenieDeps {
   store: ConversationStore;
   vault: ConfirmationVault;
+  outcomes: GenieOutcomes;
   /** The MCP endpoint (a function when it is only known after the server starts listening). */
   mcpUrl: string | (() => string);
   /** Issues a short-lived Genie-kind token for the user (and a way to revoke it after the turn). */
@@ -365,7 +382,7 @@ export class GenieAgent {
           if (reply === 'approve' && input === 'voice') {
             // A dictated "yes" keeps the action pending and shows its card again; only the
             // on-screen button (or a typed reply) can carry it out.
-            const out = this.#askOnScreen(
+            const out = await this.#askOnScreen(
               userId,
               conversationId,
               state,
@@ -387,12 +404,12 @@ export class GenieAgent {
             return;
           }
           if (reply === 'decline') {
-            const out = this.#decline(userId, conversationId, state, safeEmit);
+            const out = await this.#decline(userId, conversationId, state, safeEmit);
             await this.#finish(conv, state, out, 'A', null, turnId, safeEmit, started);
             return;
           }
           // Anything else (a change, a condition, a question) leaves nothing approved.
-          this.#invalidatePending(userId, conversationId, state, safeEmit);
+          await this.#invalidatePending(userId, conversationId, state, safeEmit);
         }
         // 2. Normal LLM turn.
         if (!this.deps.provider) {
@@ -463,7 +480,7 @@ export class GenieAgent {
           const { text, policy } = await this.#execute(conv, state, pending, session, safeEmit);
           await this.#finish(conv, state, text, policy, null, turnId, safeEmit, started);
         } else {
-          const text = this.#decline(userId, conversationId, state, safeEmit);
+          const text = await this.#decline(userId, conversationId, state, safeEmit);
           await this.#finish(conv, state, text, 'A', null, turnId, safeEmit, started);
         }
       });
@@ -538,7 +555,7 @@ export class GenieAgent {
         // app renders from the structured event instead of repeating it in prose.
         const ready = r.data['status'] === 'ready';
         const offered = ready
-          ? this.#offerFinal(conv, state, r.data, session, safeEmit)
+          ? await this.#offerFinal(conv, state, r.data, session, safeEmit)
           : this.#offerApprovals(conv, state, r.data, max, safeEmit);
         const text = !offered
           ? ready
@@ -836,7 +853,14 @@ export class GenieAgent {
     // Trusted post-processing: create the pending action the user must approve.
     let suffix = '';
     if (ctx.preview && session.heldPreview()) {
-      suffix = this.#offerFinal(conv, state, ctx.preview.data, session, emit, replyLang(message));
+      suffix = await this.#offerFinal(
+        conv,
+        state,
+        ctx.preview.data,
+        session,
+        emit,
+        replyLang(message),
+      );
     } else if (ctx.approvals) {
       suffix = this.#offerApprovals(
         conv,
@@ -1377,23 +1401,30 @@ export class GenieAgent {
 
   // ─── Pending actions ──────────────────────────────────────────────────────────────────
 
-  #offerFinal(
+  async #offerFinal(
     conv: LockedConversation,
     state: GenieState,
     data: Record<string, unknown>,
     session: GenieMcpSession,
     emit: Emit,
     lang: ReplyLang = 'en',
-  ): string {
+  ): Promise<string> {
     const held = session.heldPreview();
     if (!held) return '';
+    // V2.2: the confirmation's row id goes into state, so its outcome can always be looked up
+    // (K-01). Without it, no approvable preview is offered.
+    const ref = await this.deps.outcomes.ref(conv.userId, held.confirmationId);
+    if (!ref) {
+      throw new DomainError('SERVICE_UNAVAILABLE', 'The order preview could not be prepared');
+    }
     const id = randomUUID();
     const expiresAtMs = Date.parse(held.expiresAt);
     const view = previewView(data);
-    this.deps.vault.put({
+    await this.deps.vault.put({
       userId: conv.userId,
       conversationId: conv.id,
       actionId: id,
+      confirmationRef: ref,
       held,
       view,
       expiresAtMs: Number.isFinite(expiresAtMs) ? expiresAtMs : this.#clock().getTime() + 600_000,
@@ -1405,6 +1436,7 @@ export class GenieAgent {
       total_inr: view.total_inr,
       expires_at: held.expiresAt,
       cart_version: held.cartVersion,
+      confirmation_ref: ref,
     };
     state.phase = 'awaiting_final_confirmation';
     emit({ type: 'preview', action_id: id, preview: view });
@@ -1648,8 +1680,13 @@ export class GenieAgent {
     session: GenieMcpSession,
     emit: Emit,
   ): Promise<string> {
-    const entry = this.deps.vault.take(conv.userId, conv.id, pending.id);
+    const entry = await this.deps.vault.take(conv.userId, conv.id, pending.id);
     if (!entry) {
+      // The held confirmation is gone (a restart without the durable vault, expiry, or an
+      // unreadable entry). The database says what became of it; nothing is placed from here.
+      const o = await this.#outcome(conv.userId, pending, true);
+      if (o.kind === 'placed') return this.#reportPlaced(state, o.order, emit, 'recovered');
+      if (o.kind === 'unknown') return this.#reportUnknown(state, emit);
       state.phase = 'preview_invalidated';
       emit({ type: 'state', phase: state.phase });
       emit({
@@ -1667,6 +1704,12 @@ export class GenieAgent {
         await this.#cartDishIds(session),
       );
       if (blocked) {
+        // An earlier attempt with an unknown outcome may have placed it: ask before saying no.
+        const o = await this.#outcome(conv.userId, pending, true);
+        if (o.kind === 'placed') return this.#reportPlaced(state, o.order, emit, 'recovered');
+        if (o.kind === 'unknown') {
+          return `${this.#reportUnknown(state, emit)} I won't place it again now: ${blocked.message}`;
+        }
         state.phase = 'preview_invalidated';
         emit({ type: 'state', phase: state.phase });
         return `Nothing was ordered: ${blocked.message}`;
@@ -1687,9 +1730,25 @@ export class GenieAgent {
       r = await session.placeApproved(entry.held.previewId);
     }
     if (!r.ok && UNCERTAIN.has(r.error.code)) {
-      // A1-06: the outcome is unknown (the order may have been committed while the reply was
-      // lost). Never say "nothing was ordered". The same confirmation stays approvable: placing
-      // it again returns the existing order if there is one, or places it once if there is not.
+      // A1-06: the reply was lost, so the order may have been committed. V2.2: ask the database.
+      const o = await this.#outcome(conv.userId, pending, false);
+      if (o.kind === 'placed') return this.#reportPlaced(state, o.order, emit, 'recovered', callId);
+      if (o.kind === 'none') {
+        emit({
+          type: 'tool-failed',
+          call_id: callId,
+          tool: 'place_order',
+          label: 'Placing the order',
+          code: r.error.code,
+          message: r.error.message.slice(0, 300),
+        });
+        state.phase = 'preview_invalidated';
+        emit({ type: 'state', phase: state.phase });
+        return 'Nothing was ordered: the connection to the order service failed and the preview is no longer valid. Say "checkout" for a fresh preview.';
+      }
+      // Still pending, or the check failed: never say "nothing was ordered". The same
+      // confirmation stays approvable: placing it again returns the existing order if there is
+      // one, or places it once if there is not.
       emit({
         type: 'tool-failed',
         call_id: callId,
@@ -1698,7 +1757,10 @@ export class GenieAgent {
         code: r.error.code,
         message: r.error.message.slice(0, 300),
       });
-      this.deps.vault.put(entry);
+      await this.deps.vault.put(entry).catch((error: unknown) => {
+        // Without the entry a later approval falls back to the outcome check; still no guess.
+        this.deps.logger.warn('genie vault re-hold failed', { error: describe(error) });
+      });
       state.pending = pending;
       state.phase = 'awaiting_final_confirmation';
       if (entry.view) emit({ type: 'preview', action_id: pending.id, preview: entry.view });
@@ -1706,6 +1768,10 @@ export class GenieAgent {
       return "I couldn't confirm whether your order went through: the connection to the order service failed. It can't be placed twice: press Confirm again to finish it (or to get the order that already exists), or ask me to track your latest order.";
     }
     if (!r.ok) {
+      // Before saying "nothing was ordered", the database must agree (and the confirmation is
+      // withdrawn, so it stays true).
+      const o = await this.#outcome(conv.userId, pending, true);
+      if (o.kind === 'placed') return this.#reportPlaced(state, o.order, emit, 'recovered', callId);
       emit({
         type: 'tool-failed',
         call_id: callId,
@@ -1714,6 +1780,7 @@ export class GenieAgent {
         code: r.error.code,
         message: r.error.message.slice(0, 300),
       });
+      if (o.kind === 'unknown') return this.#reportUnknown(state, emit);
       const stale = [
         'PREVIEW_STALE',
         'CONFIRMATION_EXPIRED',
@@ -1727,33 +1794,93 @@ export class GenieAgent {
         : `Nothing was ordered: ${r.error.message}`;
     }
     const order = (r.data['order'] ?? {}) as Record<string, unknown>;
-    const orderId = strOr(order['order_id'], '');
-    const total = Number(order['total_inr'] ?? pending.total_inr);
-    const eta = typeof order['eta_minutes'] === 'number' ? order['eta_minutes'] : null;
-    emit({
-      type: 'tool-completed',
-      call_id: callId,
-      tool: 'place_order',
-      label: 'Placing the order',
-      duration_ms: 0,
-      summary: `Order ${orderId}`,
-    });
+    return this.#reportPlaced(
+      state,
+      {
+        order_id: strOr(order['order_id'], ''),
+        status: strOr(order['status'], 'PLACED'),
+        total_inr: Number(order['total_inr'] ?? pending.total_inr),
+        eta_minutes: typeof order['eta_minutes'] === 'number' ? order['eta_minutes'] : null,
+      },
+      emit,
+      r.data['replayed'] === true ? 'replayed' : 'placed',
+      callId,
+    );
+  }
+
+  /**
+   * V2.2 (K-01): the database's answer for a final-order pending action, or 'unknown' when there
+   * is no reference (V1 state) or the check failed. `settle` withdraws a confirmation that has no
+   * order, so a "none" answer stays true. Never places anything.
+   */
+  async #outcome(
+    userId: string,
+    pending: Extract<PendingAction, { kind: 'final_order' }>,
+    settle: boolean,
+  ): Promise<ConfirmationOutcome | { kind: 'unknown' }> {
+    if (!pending.confirmation_ref) return { kind: 'unknown' };
+    try {
+      return await this.deps.outcomes.outcome(userId, pending.confirmation_ref, { settle });
+    } catch (error) {
+      this.deps.logger.warn('genie order outcome check failed', { error: describe(error) });
+      return { kind: 'unknown' };
+    }
+  }
+
+  #reportPlaced(
+    state: GenieState,
+    order:
+      | PlacedOrderDto
+      | { order_id: string; status: string; total_inr: number; eta_minutes: number | null },
+    emit: Emit,
+    how: 'placed' | 'replayed' | 'recovered',
+    callId?: string,
+  ): string {
+    const eta = typeof order.eta_minutes === 'number' ? order.eta_minutes : null;
+    if (callId) {
+      emit({
+        type: 'tool-completed',
+        call_id: callId,
+        tool: 'place_order',
+        label: 'Placing the order',
+        duration_ms: 0,
+        summary: `Order ${order.order_id}`,
+      });
+    }
     emit({
       type: 'order-placed',
       order: {
-        order_id: orderId,
-        status: strOr(order['status'], 'PLACED'),
-        total_inr: total,
+        order_id: order.order_id,
+        status: order.status,
+        total_inr: order.total_inr,
         eta_minutes: eta,
         simulated: true,
-        replayed: r.data['replayed'] === true,
+        replayed: how !== 'placed',
       },
     });
+    state.pending = null;
     state.phase = 'order_placed';
-    state.last_order_id = orderId;
+    state.last_order_id = order.order_id;
     state.cart_version = null;
     emit({ type: 'state', phase: state.phase });
-    return `Order placed: ${orderId}, total ₹${total}${eta !== null ? `, estimated delivery in about ${eta} minutes` : ''}. This is a simulated order; you can ask me to track it.`;
+    const details = `${order.order_id}, total ₹${order.total_inr}${eta !== null ? `, estimated delivery in about ${eta} minutes` : ''}`;
+    return how === 'recovered'
+      ? `Your order did go through (it was placed once; the earlier reply was lost): ${details}. This is a simulated order; you can ask me to track it.`
+      : `Order placed: ${details}. This is a simulated order; you can ask me to track it.`;
+  }
+
+  /** The outcome could not be established: say so, and never claim either way. */
+  #reportUnknown(state: GenieState, emit: Emit): string {
+    state.pending = null;
+    state.phase = 'cancelled_or_failed';
+    emit({ type: 'state', phase: state.phase });
+    emit({
+      type: 'error',
+      code: 'ORDER_OUTCOME_UNKNOWN',
+      message: 'Whether the order was placed could not be confirmed.',
+      recoverable: true,
+    });
+    return "I couldn't confirm whether your order went through. It can't be placed twice. Ask me to track your latest order to check.";
   }
 
   async #acknowledge(
@@ -1845,18 +1972,37 @@ export class GenieAgent {
       return `The order changed, so it needs approval again; your earlier approval was for ₹${pending.total_inr} and was not used.${this.#offerApprovals(conv, state, r.data, pending.max_total_inr, emit)}`;
     }
     if (stale) {
-      return `The order changed after you were asked, so your approval for ₹${pending.total_inr} was not used. This order needs no extra approval; please check it.${this.#offerFinal(conv, state, r.data, session, emit)}`;
+      return `The order changed after you were asked, so your approval for ₹${pending.total_inr} was not used. This order needs no extra approval; please check it.${await this.#offerFinal(conv, state, r.data, session, emit)}`;
     }
-    return `Approved.${this.#offerFinal(conv, state, r.data, session, emit)}`;
+    return `Approved.${await this.#offerFinal(conv, state, r.data, session, emit)}`;
   }
 
-  #decline(userId: string, conversationId: string, state: GenieState, emit: Emit): string {
+  async #decline(
+    userId: string,
+    conversationId: string,
+    state: GenieState,
+    emit: Emit,
+  ): Promise<string> {
     const pending = state.pending;
     state.pending = null;
-    this.deps.vault.drop(userId, conversationId);
+    await this.deps.vault.drop(userId, conversationId);
     if (!pending) return 'Okay.';
     switch (pending.kind) {
-      case 'final_order':
+      case 'final_order': {
+        // An earlier attempt with an unknown outcome may have placed it; declining withdraws
+        // the confirmation, so whatever the database says now stays true.
+        const o = await this.#outcome(userId, pending, true);
+        if (o.kind === 'placed') {
+          const text = this.#reportPlaced(state, o.order, emit, 'recovered');
+          return `${text} If you don't want it, ask me to cancel it while it can still be cancelled.`;
+        }
+        if (o.kind === 'unknown') {
+          return `Okay, I won't place it. ${this.#reportUnknown(state, emit)}`;
+        }
+        state.phase = 'cart_ready';
+        emit({ type: 'state', phase: state.phase });
+        return 'Okay, I have not placed the order. Your cart is unchanged; tell me what to change, or say "checkout" when you are ready.';
+      }
       case 'approvals':
         state.phase = 'cart_ready';
         emit({ type: 'state', phase: state.phase });
@@ -2077,22 +2223,26 @@ export class GenieAgent {
    * A dictated approval: nothing is carried out. The pending action's card is emitted again
    * (same action id) so its button is live in this turn.
    */
-  #askOnScreen(
+  async #askOnScreen(
     userId: string,
     conversationId: string,
     state: GenieState,
     lang: ReplyLang,
     emit: Emit,
-  ): string {
+  ): Promise<string> {
     const pending = state.pending;
     if (!pending) return '';
     const say = (en: string, hinglish: string, hindi: string) =>
       lang === 'hindi' ? hindi : lang === 'hinglish' ? hinglish : en;
     switch (pending.kind) {
       case 'final_order': {
-        const entry = this.deps.vault.peek(userId, conversationId, pending.id);
+        const entry = await this.deps.vault.peek(userId, conversationId, pending.id);
         if (!entry?.view) {
-          this.#invalidatePending(userId, conversationId, state, emit);
+          // The preview can't be shown again: the database says whether it was placed.
+          const o = await this.#outcome(userId, pending, true);
+          await this.#invalidatePending(userId, conversationId, state, emit);
+          if (o.kind === 'placed') return this.#reportPlaced(state, o.order, emit, 'recovered');
+          if (o.kind === 'unknown') return this.#reportUnknown(state, emit);
           return say(
             'That order preview has expired, so nothing was placed. Ask me for a fresh preview, or press Review order in your cart.',
             'Woh order preview expire ho gaya, isliye kuch place nahi hua. Naya preview maangiye, ya cart mein Review order dabaiye.',
@@ -2141,11 +2291,16 @@ export class GenieAgent {
     }
   }
 
-  #invalidatePending(userId: string, conversationId: string, state: GenieState, emit: Emit): void {
+  async #invalidatePending(
+    userId: string,
+    conversationId: string,
+    state: GenieState,
+    emit: Emit,
+  ): Promise<void> {
     const pending = state.pending;
     if (!pending) return;
     state.pending = null;
-    this.deps.vault.drop(userId, conversationId);
+    await this.deps.vault.drop(userId, conversationId);
     if (pending.kind === 'final_order' || pending.kind === 'approvals') {
       state.phase = 'preview_invalidated';
       emit({ type: 'state', phase: state.phase });
@@ -2167,7 +2322,7 @@ export class GenieAgent {
         url: typeof this.deps.mcpUrl === 'function' ? this.deps.mcpUrl() : this.deps.mcpUrl,
         token: issued.token,
         timeoutMs: this.deps.limits.mcpTimeoutMs,
-        held: this.deps.vault.heldFor(userId, conversationId),
+        held: await this.deps.vault.heldFor(userId, conversationId),
       });
     } catch (error) {
       this.deps.logger.warn('genie mcp connect failed', { error: describe(error) });

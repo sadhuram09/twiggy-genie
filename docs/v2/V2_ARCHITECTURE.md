@@ -30,31 +30,28 @@ An asterisk (*) marks a proposed new component or table.
 
 ## 2. Components
 
-### 2.1 Durable held confirmations (WS1; fixes L-01, L-01a)
+### 2.1 Durable held confirmations (WS1; fixes L-01, L-01a) — implemented in V2.2
 
-**Table:** `genie_held_confirmations`
+The design as built is in `V2_2_DURABLE_CONFIRMATIONS.md`. In brief:
 
-| Column | Purpose |
-|---|---|
-| `user_id`, `conversation_id`, `action_id` | the primary key, with an FK to users |
-| `confirmation_row_id` | FK to `confirmations.id` |
-| `kid` | the key id |
-| `iv` | 12 bytes |
-| `ciphertext`, `tag` | the encrypted confirmation |
-| `view` | jsonb: the preview view shown to the user, which holds no secret |
-| `expires_at` | expiry, copied from the confirmation |
+**Table:** `genie_held_confirmations`, with one row per conversation.
+- **Keys:** `conversation_id` is the PK, with an FK to conversations. `user_id`, `action_id` and `confirmation_row_id` complete the binding (FKs to users and confirmations).
+- **Columns:** `key_id`, a 12-byte `iv`, `sealed` (ciphertext and tag), and `expires_at`.
+- **Encrypted:** the held preview and the preview card. The plaintext columns are identifiers and times only.
 
 **Behaviour:**
-- **AAD** = `v2|user_id|conversation_id|action_id|confirmation_row_id`. A row copied to another user, conversation or action fails authentication.
-- **`put`** replaces any held row for the conversation, so at most one is held, as in V1. **`take`** deletes the row and returns the plaintext in the same transaction. **Re-holding** after an uncertain outcome re-inserts it.
-- **Cleanup:** the existing hourly purge deletes rows past `expires_at`. Rows are also deleted on use and on supersede.
-- **Fallback:** if no key is configured, the vault stays in memory (V1 behaviour) and logs a warning once. A misconfiguration can never send raw ids to storage unencrypted.
+- **AAD:** `tg-genie-vault-v1|user|conversation|action|confirmation_row|key_id|expires_at`.
+- **`put`** upserts, so at most one row is held. **`take`** is a single `DELETE … RETURNING`. **Re-holding** after an uncertain outcome writes the row again. Rows are deleted on use, decline and supersede, purged hourly once expired, and cascaded with the conversation.
+- **Configuration fails closed:**
+  - Production needs `GENIE_VAULT_KEYS` and `GENIE_VAULT_ACTIVE_KEY_ID`, unless `GENIE_VAULT=memory` is set explicitly. That switch is a rollback that only brings back K-05.
+  - Malformed keys always stop startup.
+  - This replaces the earlier plan of a silent fallback to memory.
 
-**Reconciliation** (new, independent of the vault):
-- When the confirmation is missing, or a placement outcome was uncertain, the agent calls the in-process read-only `checkout.confirmationOutcome(userId, confirmationRowId)`.
-- The possible results are `placed(orderId)`, `pending(expiresAt)` and `void(expired|superseded)`.
-- Genie never says "nothing was ordered" unless the result is `void`.
-- The pending action already records the confirmation row id (an addition to the state schema; the old state still parses, because the field is optional).
+**Reconciliation** (independent of the vault, with no switch):
+- The pending final order records `confirmation_ref`, the confirmation's row id. It is optional, so V1 state still parses.
+- `checkout.confirmationOutcome(userId, ref, { settle })` locks the owner's confirmation, reads its order, and returns `placed(order)`, `pending(expires_at)` or `none(expired|superseded|withdrawn|missing)`.
+- An expired confirmation is always withdrawn, and with `settle` any unplaced one is too. Every `none` is therefore final.
+- Genie says "nothing was ordered" only after `none`. If the check fails, it says the outcome is unknown.
 
 ### 2.2 Leases with renewal and an epoch (WS2; fixes L-04)
 

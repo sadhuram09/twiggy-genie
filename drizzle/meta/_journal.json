@@ -50,6 +50,13 @@
       "when": 1798188691536,
       "tag": "0006_m7_order_history_pref",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798478772912,
+      "tag": "0007_v2_2_genie_held_confirmations",
+      "breakpoints": true
     }
   ]
 }

@@ -10,7 +10,10 @@ import { DEFAULT_LIMITS, GenieAgent } from '../../src/server/genie/agent.js';
 import type { ToolOutcome } from '../../src/server/genie/mcp-client.js';
 import { GenieMcpSession } from '../../src/server/genie/mcp-client.js';
 import { ConversationStore } from '../../src/server/genie/store.js';
-import { ConfirmationVault } from '../../src/server/genie/vault.js';
+import type { ConfirmationVault } from '../../src/server/genie/vault.js';
+import { DurableVault, MemoryVault } from '../../src/server/genie/vault.js';
+import { VaultKeyRing } from '../../src/server/genie/vault-crypto.js';
+import { randomBytes } from 'node:crypto';
 import { createMcpRoute } from '../../src/server/mcp/http.js';
 import { createMcpEndpoint } from '../../src/server/mcp/server.js';
 import type { RateLimits } from '../../src/server/auth/rate-limit.js';
@@ -86,15 +89,21 @@ export interface GenieHarness {
   agent: GenieAgent;
   store: ConversationStore;
   vault: ConfirmationVault;
+  /** V2.2: the test key ring of the durable vault (random per harness). */
+  ring: VaultKeyRing;
   /** Must be called with the listen() URL before a turn runs. */
   setBaseUrl(url: string): void;
-  /** A fresh agent and empty vault on the same database (simulated process restart). */
-  restart(): void;
+  /**
+   * A fresh agent and vault instance on the same database (simulated process restart). The
+   * durable vault keeps its rows (they are in PostgreSQL); the memory vault starts empty.
+   */
+  restart(opts?: { vault?: 'durable' | 'memory'; ring?: VaultKeyRing }): void;
   /**
    * A1-06 fault injection: the next N place_order / add_to_cart requests reach the server (and
    * take effect) but their replies are lost (TIMEOUT), as when a connection drops after commit.
+   * V2.2: the next N order-outcome checks fail (as when the database is briefly unreachable).
    */
-  faults: { lostPlaceReplies: number; lostAddReplies: number };
+  faults: { lostPlaceReplies: number; lostAddReplies: number; outcomeFailures: number };
 }
 
 export async function createHarness(
@@ -104,7 +113,13 @@ export async function createHarness(
     mcpAllowedOrigins?: string[];
     /** Pool size (default 12). Small pools expose transactions that wait for a second connection. */
     dbMax?: number;
-    genie?: { model: LanguageModel; modelId?: string; limits?: Partial<GenieLimits> };
+    genie?: {
+      model: LanguageModel;
+      modelId?: string;
+      limits?: Partial<GenieLimits>;
+      /** V2.2: the confirmation vault (default durable, as in production). */
+      vault?: 'durable' | 'memory';
+    };
   } = {},
 ): Promise<Harness> {
   await resetTestDatabase();
@@ -127,7 +142,7 @@ export async function createHarness(
     const g = opts.genie;
     let baseUrl = '';
     const store = new ConversationStore(db, clock.now, 30);
-    const faults = { lostPlaceReplies: 0, lostAddReplies: 0 };
+    const faults = { lostPlaceReplies: 0, lostAddReplies: 0, outcomeFailures: 0 };
     const lost: ToolOutcome = {
       ok: false,
       error: {
@@ -165,6 +180,17 @@ export async function createHarness(
       new GenieAgent({
         store,
         vault,
+        outcomes: {
+          ref: (userId, confirmationId) =>
+            services.checkout.confirmationRef(userId, confirmationId),
+          outcome: (userId, ref, o) => {
+            if (faults.outcomeFailures > 0) {
+              faults.outcomeFailures--;
+              return Promise.reject(new Error('injected: outcome check failed'));
+            }
+            return services.checkout.confirmationOutcome(userId, ref, o);
+          },
+        },
         openSession,
         mcpUrl: () => {
           if (!baseUrl) throw new Error('call genie.setBaseUrl(listen().url) first');
@@ -203,19 +229,29 @@ export async function createHarness(
           },
         },
       });
-    const vault = new ConfirmationVault(() => clock.now().getTime());
+    const ring = VaultKeyRing.of('test', { test: randomBytes(32) });
+    const newVault = (
+      kind: 'durable' | 'memory' = g.vault ?? 'durable',
+      keys: VaultKeyRing = ring,
+    ): ConfirmationVault =>
+      kind === 'memory'
+        ? new MemoryVault(() => clock.now().getTime())
+        : new DurableVault(db, keys, clock.now, logger.child({ component: 'genie' }));
+    const vault = newVault();
     const holder: GenieHarness = {
       agent: build(vault),
       store,
       vault,
+      ring,
       faults,
       setBaseUrl: (url) => {
         baseUrl = url;
       },
-      restart: () => {
+      restart: (o = {}) => {
         faults.lostPlaceReplies = 0;
         faults.lostAddReplies = 0;
-        holder.vault = new ConfirmationVault(() => clock.now().getTime());
+        faults.outcomeFailures = 0;
+        holder.vault = newVault(o.vault, o.ring);
         holder.agent = build(holder.vault);
         if (apiServices.genie) apiServices.genie.agent = holder.agent;
       },

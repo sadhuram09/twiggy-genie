@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { GenieEvent } from '../../src/shared/genie-events.js';
 import { GenieEvent as GenieEventSchema } from '../../src/shared/genie-events.js';
 import { GenieAgent, DEFAULT_LIMITS } from '../../src/server/genie/agent.js';
-import { ConfirmationVault } from '../../src/server/genie/vault.js';
+import { MemoryVault } from '../../src/server/genie/vault.js';
 import { createLogger } from '../../src/server/logger.js';
 import type { Step } from '../helpers/mock-llm.js';
 import { ScriptedModel, lastToolResult } from '../helpers/mock-llm.js';
@@ -267,16 +267,36 @@ describe('final confirmation boundary', () => {
     expect(await orders(uid)).toHaveLength(1);
   });
 
-  it('after a restart the persisted conversation survives but the preview must be redone', async () => {
+  it('V2.2 (K-05): after a restart the pending approval survives and places exactly one order', async () => {
     const { uid, conv } = await user();
     llm.script(...addAndPreview(CHEAP));
     await turn(uid, conv, 'test bowl please');
-    g.restart();
+    g.restart(); // durable vault: the held confirmation is in PostgreSQL, not process memory
     const events = await turn(uid, conv, 'yes');
-    expect(of(events, 'error')[0]?.code).toBe('PREVIEW_EXPIRED');
-    expect(await orders(uid)).toHaveLength(0);
+    expect(of(events, 'error')).toHaveLength(0);
+    expect(of(events, 'order-placed')[0]?.order.replayed).toBe(false);
+    expect(await orders(uid)).toHaveLength(1);
     const history = await g.store.history(uid, conv);
     expect(history.map((m) => m.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
+  });
+
+  it('with the memory vault (rollback), a restart loses the approval: nothing was ordered, and the database agrees', async () => {
+    const { uid, conv } = await user();
+    llm.script(...addAndPreview(CHEAP));
+    await turn(uid, conv, 'test bowl please');
+    g.restart({ vault: 'memory' });
+    const events = await turn(uid, conv, 'yes');
+    expect(of(events, 'error')[0]?.code).toBe('PREVIEW_EXPIRED');
+    expect(
+      of(events, 'text-delta')
+        .map((e) => e.text)
+        .join(''),
+    ).toMatch(/nothing was ordered/);
+    expect(await orders(uid)).toHaveLength(0);
+    // The claim is made only after the confirmation was withdrawn: it can never place later.
+    const [c] = await h.db.sql<{ status: string }[]>`
+      select status from confirmations where user_id = ${uid} order by created_at desc limit 1`;
+    expect(c?.status).toBe('superseded');
   });
 
   it('a model claim that the order was placed is corrected and creates nothing', async () => {
@@ -631,12 +651,27 @@ describe('A1-06: a lost reply never becomes "nothing was ordered"', () => {
     expect(await orders(uid)).toHaveLength(1);
   });
 
-  it('placement committed and every reply lost: says it is unknown, keeps the same confirmation, and a second press returns the same order', async () => {
+  it('placement committed and every reply lost: V2.2 reports the order from the database at once', async () => {
     const { uid, conv } = await user();
     llm.script(...addAndPreview(CHEAP), { text: 'Confirm?' });
     const first = await turn(uid, conv, 'order the bowl');
     const preview = of(first, 'preview')[0]!;
     g.faults.lostPlaceReplies = 2;
+    const events = await approve(uid, conv, preview.action_id);
+    expect(said(events)).not.toMatch(/Nothing was ordered/);
+    const order = of(events, 'order-placed')[0]?.order;
+    expect(order?.replayed).toBe(true);
+    expect(order?.order_id).toBe((await orders(uid))[0]?.id);
+    expect(await orders(uid)).toHaveLength(1);
+  });
+
+  it('placement committed, every reply lost and the outcome check failing: says it is unknown, keeps the same confirmation, and a second press returns the same order', async () => {
+    const { uid, conv } = await user();
+    llm.script(...addAndPreview(CHEAP), { text: 'Confirm?' });
+    const first = await turn(uid, conv, 'order the bowl');
+    const preview = of(first, 'preview')[0]!;
+    g.faults.lostPlaceReplies = 2;
+    g.faults.outcomeFailures = 1;
     const unknown = await approve(uid, conv, preview.action_id);
     expect(said(unknown)).not.toMatch(/Nothing was ordered/);
     expect(said(unknown)).toMatch(/couldn't confirm whether your order went through/);
@@ -1000,11 +1035,23 @@ describe('dictated replies (M7B V-001)', () => {
     expect(await orders(uid)).toHaveLength(0);
   });
 
-  it('a dictated "yes" after a restart (preview gone) places nothing and says so', async () => {
+  it('a dictated "yes" after a restart shows the same card again (durable vault) and places nothing', async () => {
+    const { uid, conv } = await user();
+    llm.script(...addAndPreview(CHEAP));
+    const first = await turn(uid, conv, 'test bowl please');
+    g.restart();
+    const spoken = await voice(uid, conv, 'yes');
+    expect(of(spoken, 'order-placed')).toHaveLength(0);
+    expect(of(spoken, 'preview')[0]?.action_id).toBe(of(first, 'preview')[0]?.action_id);
+    expect(said(spoken)).toMatch(/can't place an order/);
+    expect(await orders(uid)).toHaveLength(0);
+  });
+
+  it('a dictated "yes" after a restart with the memory vault (preview gone) places nothing and says so', async () => {
     const { uid, conv } = await user();
     llm.script(...addAndPreview(CHEAP));
     await turn(uid, conv, 'test bowl please');
-    g.restart(); // the confirmation vault is in memory
+    g.restart({ vault: 'memory' });
     const spoken = await voice(uid, conv, 'yes');
     expect(of(spoken, 'order-placed')).toHaveLength(0);
     expect(of(spoken, 'state').map((e) => e.phase)).toContain('preview_invalidated');
@@ -1424,7 +1471,11 @@ describe('failures and limits', () => {
   const withFallback = (fallback: ScriptedModel) =>
     new GenieAgent({
       store: g.store,
-      vault: new ConfirmationVault(),
+      vault: new MemoryVault(),
+      outcomes: {
+        ref: (u, cid) => h.services.checkout.confirmationRef(u, cid),
+        outcome: (u, ref, o) => h.services.checkout.confirmationOutcome(u, ref, o),
+      },
       mcpUrl: `${base.url}/mcp`,
       issueToken: async (u) => {
         const t = await h.services.auth.issueToken(u, 'genie');
@@ -1517,7 +1568,11 @@ describe('failures and limits', () => {
     const { uid, conv, token } = await user();
     const offline = new GenieAgent({
       store: g.store,
-      vault: new ConfirmationVault(),
+      vault: new MemoryVault(),
+      outcomes: {
+        ref: (u, cid) => h.services.checkout.confirmationRef(u, cid),
+        outcome: (u, ref, o) => h.services.checkout.confirmationOutcome(u, ref, o),
+      },
       mcpUrl: `${base.url}/mcp`,
       issueToken: async (u) => {
         const t = await h.services.auth.issueToken(u, 'genie');
@@ -1546,7 +1601,11 @@ describe('failures and limits', () => {
     const third = new ScriptedModel();
     const agent = new GenieAgent({
       store: g.store,
-      vault: new ConfirmationVault(),
+      vault: new MemoryVault(),
+      outcomes: {
+        ref: (u, cid) => h.services.checkout.confirmationRef(u, cid),
+        outcome: (u, ref, o) => h.services.checkout.confirmationOutcome(u, ref, o),
+      },
       mcpUrl: `${base.url}/mcp`,
       issueToken: async (u) => {
         const t = await h.services.auth.issueToken(u, 'genie');
@@ -1639,7 +1698,11 @@ describe('failures and limits', () => {
     const { uid, conv } = await user();
     const short = new GenieAgent({
       store: g.store,
-      vault: new ConfirmationVault(),
+      vault: new MemoryVault(),
+      outcomes: {
+        ref: (u, cid) => h.services.checkout.confirmationRef(u, cid),
+        outcome: (u, ref, o) => h.services.checkout.confirmationOutcome(u, ref, o),
+      },
       mcpUrl: `${base.url}/mcp`,
       issueToken: async (u) => {
         const t = await h.services.auth.issueToken(u, 'genie');

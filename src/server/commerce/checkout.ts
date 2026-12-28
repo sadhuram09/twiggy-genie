@@ -84,6 +84,19 @@ export interface PlaceDto {
   cart_cleared: boolean;
 }
 
+/**
+ * V2.2: what became of a confirmation, as recorded in the database.
+ * - placed: an order exists for it (whether or not the confirmation has since expired);
+ * - pending: no order yet, and it can still place one;
+ * - none: no order exists and none can be placed with it any more.
+ */
+export type ConfirmationOutcome =
+  | { kind: 'placed'; order: PlacedOrderDto }
+  | { kind: 'pending'; expires_at: string }
+  | { kind: 'none'; reason: 'expired' | 'superseded' | 'withdrawn' | 'missing' };
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const ACK_FLAG: Record<ApprovalCode, keyof PreviewInput> = {
   over_default_budget: 'acknowledge_over_budget',
   high_value_over_2000: 'acknowledge_high_value',
@@ -481,6 +494,71 @@ export class CheckoutService {
       await invalidateCheckout(tx, userId, now);
       // 18. Commit happens when this callback returns.
       return { order: await buildPlacedOrderDto(tx, order!), replayed: false, cart_cleared: true };
+    });
+  }
+
+  /**
+   * V2.2: the row id of the user's confirmation for this confirmation id, or null. The row id is
+   * not a credential (placing needs the confirmation id itself); Genie keeps it in conversation
+   * state so it can always ask what became of the confirmation.
+   */
+  async confirmationRef(userId: string, confirmationId: string): Promise<string | null> {
+    if (!CONFIRMATION_ID_RE.test(confirmationId)) return null;
+    const [c] = await this.deps.db.orm
+      .select({ id: confirmations.id })
+      .from(confirmations)
+      .where(
+        and(eq(confirmations.tokenHash, sha256(confirmationId)), eq(confirmations.userId, userId)),
+      );
+    return c?.id ?? null;
+  }
+
+  /**
+   * V2.2 (K-01): what became of the user's confirmation `confirmationRowId`. It locks the
+   * confirmation row first, so a placement still in progress finishes before the answer is read.
+   * A confirmation without an order that is expired, or any such confirmation with `settle`, is
+   * withdrawn (marked superseded) in the same transaction, so every "none" answer is final: it
+   * cannot be overtaken by a placement that started earlier. It never creates an order.
+   */
+  async confirmationOutcome(
+    userId: string,
+    confirmationRowId: string,
+    opts: { settle: boolean },
+  ): Promise<ConfirmationOutcome> {
+    if (!UUID_RE.test(confirmationRowId)) return { kind: 'none', reason: 'missing' };
+    const now = this.deps.clock();
+    return withTx(this.deps.db, async (tx) => {
+      const [c] = await tx
+        .select({
+          id: confirmations.id,
+          status: confirmations.status,
+          expiresAt: confirmations.expiresAt,
+        })
+        .from(confirmations)
+        .where(and(eq(confirmations.id, confirmationRowId), eq(confirmations.userId, userId)))
+        .for('update');
+      const [order] = await tx
+        .select()
+        .from(orders)
+        .where(and(eq(orders.confirmationId, confirmationRowId), eq(orders.userId, userId)));
+      if (order) return { kind: 'placed', order: await buildPlacedOrderDto(tx, order) };
+      if (!c) return { kind: 'none', reason: 'missing' };
+      if (c.status === 'used') {
+        // Used means an order was created in the same transaction; it must exist.
+        throw new DomainError('SERVICE_UNAVAILABLE', 'The order outcome could not be read');
+      }
+      if (c.status === 'superseded') return { kind: 'none', reason: 'superseded' };
+      const expired = c.expiresAt.getTime() <= now.getTime();
+      if (!expired && !opts.settle) {
+        return { kind: 'pending', expires_at: c.expiresAt.toISOString() };
+      }
+      // An expired confirmation is withdrawn too: a placement that read the clock just before
+      // expiry and is still waiting for this row lock then fails instead of committing later.
+      await tx
+        .update(confirmations)
+        .set({ status: 'superseded' })
+        .where(and(eq(confirmations.id, c.id), eq(confirmations.status, 'issued')));
+      return { kind: 'none', reason: expired ? 'expired' : 'withdrawn' };
     });
   }
 

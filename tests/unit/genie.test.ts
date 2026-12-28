@@ -15,7 +15,7 @@ import {
   resolveProvider,
 } from '../../src/server/genie/provider.js';
 import { initialState, readState } from '../../src/server/genie/state.js';
-import { ConfirmationVault } from '../../src/server/genie/vault.js';
+import { MemoryVault } from '../../src/server/genie/vault.js';
 import { cartView, previewView, recentItems } from '../../src/server/genie/views.js';
 
 describe('approval reply classifier (deterministic, no LLM)', () => {
@@ -314,18 +314,20 @@ describe('confirmation vault', () => {
     expiresAt: '',
     cartVersion: 3,
   };
-  it('binds entries to user, conversation and action, and releases them once', () => {
+  it('binds entries to user, conversation and action, and releases them once', async () => {
     let now = 1_000;
-    const v = new ConfirmationVault(() => now);
-    v.put({ userId: 'u1', conversationId: 'c1', actionId: 'a1', held, expiresAtMs: 5_000 });
-    expect(v.peek('u2', 'c1', 'a1')).toBeNull();
-    expect(v.peek('u1', 'c2', 'a1')).toBeNull();
-    expect(v.peek('u1', 'c1', 'a2')).toBeNull();
-    expect(v.take('u1', 'c1', 'a1')?.held.confirmationId).toBe(held.confirmationId);
-    expect(v.take('u1', 'c1', 'a1')).toBeNull();
-    v.put({ userId: 'u1', conversationId: 'c1', actionId: 'a3', held, expiresAtMs: 5_000 });
+    const v = new MemoryVault(() => now);
+    const ref = '00000000-0000-4000-8000-000000000001';
+    const base = { userId: 'u1', conversationId: 'c1', confirmationRef: ref, held };
+    await v.put({ ...base, actionId: 'a1', expiresAtMs: 5_000 });
+    expect(await v.peek('u2', 'c1', 'a1')).toBeNull();
+    expect(await v.peek('u1', 'c2', 'a1')).toBeNull();
+    expect(await v.peek('u1', 'c1', 'a2')).toBeNull();
+    expect((await v.take('u1', 'c1', 'a1'))?.held.confirmationId).toBe(held.confirmationId);
+    expect(await v.take('u1', 'c1', 'a1')).toBeNull();
+    await v.put({ ...base, actionId: 'a3', expiresAtMs: 5_000 });
     now = 5_000;
-    expect(v.take('u1', 'c1', 'a3')).toBeNull();
+    expect(await v.take('u1', 'c1', 'a3')).toBeNull();
     expect(v.size).toBe(0);
   });
 });

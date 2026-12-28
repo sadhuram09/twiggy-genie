@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+
 import { defineConfig, devices } from '@playwright/test';
 
 /**
@@ -40,6 +42,10 @@ export default defineConfig({
     stderr: 'pipe',
     env: {
       NODE_ENV: 'production',
+      // V2.2: durable Genie confirmations need a key in production mode; a fresh one per run.
+      GENIE_VAULT_KEYS:
+        process.env['GENIE_VAULT_KEYS'] ?? `e2e:${randomBytes(32).toString('base64')}`,
+      GENIE_VAULT_ACTIVE_KEY_ID: process.env['GENIE_VAULT_ACTIVE_KEY_ID'] ?? 'e2e',
       HOST: '127.0.0.1',
       PORT: String(port),
       DATABASE_URL: db,

@@ -7,7 +7,8 @@ import { GENIE_PHASES } from '../../shared/genie-events.js';
  * Written only by the orchestrator (never by the model). It holds what must survive the model's
  * bounded context window: the user's stated spending limit, the approval state machine, the
  * pending consequential action and the recent catalogue items the user may refer to.
- * It never holds a confirmation id.
+ * It never holds a confirmation id (only, since V2.2, the confirmation's row id, which cannot
+ * place an order).
  */
 
 const ChallengeCode = z.enum(['over_default_budget', 'high_value_over_2000']);
@@ -20,6 +21,11 @@ export const PendingAction = z.discriminatedUnion('kind', [
     total_inr: z.number(),
     expires_at: z.string(),
     cart_version: z.number().int().nullable(),
+    /**
+     * V2.2: row id of the server-side confirmation (not a credential). With it the agent can
+     * always ask the database what became of this preview. Optional so V1 state still parses.
+     */
+    confirmation_ref: z.uuid().optional(),
   }),
   z.object({
     kind: z.literal('approvals'),

@@ -1,5 +1,8 @@
+import { randomBytes } from 'node:crypto';
+
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
+import { VaultKeyRing } from '../../src/server/genie/vault-crypto.js';
 import type { GenieEvent } from '../../src/shared/genie-events.js';
 import { initialState } from '../../src/server/genie/state.js';
 import postgres from 'postgres';
@@ -107,34 +110,73 @@ async function previewInChat(uid: string, conv: string): Promise<string> {
   return preview!.action_id;
 }
 
-describe('FI-03 / V2.0 L-01a: lost placement replies followed by a restart', () => {
-  it('[known defect K-01] after the order committed and every reply was lost, a restart makes Genie say "nothing was ordered"', async () => {
+describe('FI-03 / V2.0 L-01a: lost placement replies followed by a restart (K-01, fixed in V2.2)', () => {
+  // V1 pinned the wrong reply here ("nothing was ordered" while one order existed). Since V2.2
+  // the agent asks the database what became of the confirmation before saying anything.
+
+  it('every reply lost: the order is reported at once from the database, and placed only once', async () => {
     const { uid, conv } = await user();
     const actionId = await previewInChat(uid, conv);
     g.faults.lostPlaceReplies = 2; // the first attempt and its idempotent retry both lose the reply
+    const events = await approve(uid, conv, actionId);
+    expect(said(events)).not.toMatch(/nothing was ordered/i);
+    expect(said(events)).toMatch(/did go through/);
+    const placed = of(events, 'order-placed')[0]?.order;
+    expect(placed?.replayed).toBe(true);
+    expect(placed?.order_id).toBe((await orders(uid))[0]?.id);
+    expect(await orders(uid)).toHaveLength(1);
+    await expect(approve(uid, conv, actionId)).rejects.toThrow(/Nothing is waiting/);
+  });
+
+  it('replies lost and the outcome check failing, then a restart: the existing order is reported, never "nothing was ordered"', async () => {
+    const { uid, conv } = await user();
+    const actionId = await previewInChat(uid, conv);
+    g.faults.lostPlaceReplies = 2;
+    g.faults.outcomeFailures = 1; // the in-turn check fails too: the outcome stays unknown
     const unknown = await approve(uid, conv, actionId);
     expect(said(unknown)).toMatch(/couldn't confirm whether your order went through/);
     expect(await orders(uid)).toHaveLength(1); // it was in fact committed
 
     g.restart(); // the process restarts before the user presses Confirm again
     const after = await approve(uid, conv, actionId);
-
-    // V1 ACTUAL (wrong): the vault entry is gone, so the reply says nothing was ordered while
-    // one order exists. V2.2 EXPECTED: report the existing order (an order-placed event with
-    // replayed: true, or an explicit "your order … was placed"), never "nothing was ordered".
-    expect(of(after, 'error')[0]?.code).toBe('PREVIEW_EXPIRED');
-    expect(said(after)).toMatch(/nothing was ordered/);
-    expect(of(after, 'order-placed')).toHaveLength(0);
+    expect(said(after)).not.toMatch(/nothing was ordered/i);
+    expect(of(after, 'error')).toHaveLength(0);
+    const order = of(after, 'order-placed')[0]?.order;
+    expect(order?.replayed).toBe(true);
+    expect(order?.order_id).toBe((await orders(uid))[0]?.id);
     expect(await orders(uid)).toHaveLength(1);
   });
+
+  for (const [name, restart] of [
+    ['the memory vault (credential lost)', { vault: 'memory' as const }],
+    ['a key that cannot open the entry (key lost)', { ring: 'other' as const }],
+  ] as const) {
+    it(`the same after a restart with ${name}: the database still reports the order`, async () => {
+      const { uid, conv } = await user();
+      const actionId = await previewInChat(uid, conv);
+      g.faults.lostPlaceReplies = 2;
+      g.faults.outcomeFailures = 1;
+      await approve(uid, conv, actionId);
+      g.restart(
+        'ring' in restart
+          ? { ring: VaultKeyRing.of('test', { test: randomBytes(32) }) }
+          : { vault: restart.vault },
+      );
+      const after = await approve(uid, conv, actionId);
+      expect(said(after)).not.toMatch(/nothing was ordered/i);
+      expect(of(after, 'order-placed')[0]?.order.order_id).toBe((await orders(uid))[0]?.id);
+      expect(await orders(uid)).toHaveLength(1);
+    });
+  }
 
   it('a restart while the outcome is unknown never creates a second order', async () => {
     const { uid, conv } = await user();
     const actionId = await previewInChat(uid, conv);
     g.faults.lostPlaceReplies = 2;
+    g.faults.outcomeFailures = 1;
     await approve(uid, conv, actionId);
     g.restart();
-    await approve(uid, conv, actionId); // the K-01 reply; the pending action is then cleared
+    await approve(uid, conv, actionId); // reports the existing order; the pending action is cleared
     await expect(approve(uid, conv, actionId)).rejects.toThrow(/Nothing is waiting/);
     expect(await orders(uid)).toHaveLength(1);
   });

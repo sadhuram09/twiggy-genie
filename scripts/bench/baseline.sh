@@ -37,6 +37,7 @@ fresh_db() {
 start_server() {
   # env -i: no model keys, no .env, no production URLs reach the server.
   env -i HOME="$HOME" DATABASE_URL="$DB_URL" NODE_ENV=production HOST=127.0.0.1 PORT="$PORT" \
+    GENIE_VAULT_KEYS="bench:$(openssl rand -base64 32)" GENIE_VAULT_ACTIVE_KEY_ID=bench \
     LOG_LEVEL=warn "$NODE" dist/server/main.js > "$LOGS/server-$1.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 60); do

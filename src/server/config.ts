@@ -94,6 +94,14 @@ const EnvSchema = z
     /** Per-user Genie turns per hour (each turn may make several model calls). */
     GENIE_TURNS_PER_HOUR: z.coerce.number().int().min(1).max(1_000).default(60),
     GENIE_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(30),
+    /**
+     * V2.2 durable confirmations (docs/v2/V2_2_DURABLE_CONFIRMATIONS.md). Keys:
+     * "<id>:<base64 of 32 random bytes>", comma-separated; the active id seals new entries. Secret:
+     * set in the host's secret store, never in the repository or the database.
+     */
+    GENIE_VAULT: z.enum(['durable', 'memory']).optional(),
+    GENIE_VAULT_KEYS: z.string().max(4_096).optional(),
+    GENIE_VAULT_ACTIVE_KEY_ID: z.string().max(64).optional(),
   })
   .transform((env) => ({
     ...env,

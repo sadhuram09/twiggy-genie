@@ -43,7 +43,7 @@
 | A row is swapped between users or conversations | GCM AAD binds `user_id\|conversation_id\|action_id\|confirmation_row_id`, so decryption fails. |
 | Replay after use | `take` deletes the row in the same transaction as the read. Placement is idempotent for each confirmation anyway. |
 | The key is lost | Held previews become undecryptable, and the user re-previews. No order is affected, because reconciliation reads `confirmations` and `orders`. |
-| The key is missing at startup | Fall back to the in-memory vault and log a warning. Never store plaintext. |
+| The key is missing at startup | **V2.2 as built:** production refuses to start unless `GENIE_VAULT=memory` is set explicitly (a rollback that only loses pending approvals on restart); malformed keys always stop startup. Never store plaintext. The order-outcome check runs either way. |
 | An IV is reused | 96-bit random IV for every encryption, far fewer than 2^32 encryptions per key, rotation by key id. |
 
 ### 3.2 Idempotency keys

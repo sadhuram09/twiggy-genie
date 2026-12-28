@@ -23,7 +23,9 @@ import {
 /**
  * Twiggy Genie relational schema (PostgreSQL 16). Conventions:
  *  - money: integer paise; never floating point
- *  - secrets: only SHA-256 digests (32-byte bytea), never plaintext tokens or confirmation ids
+ *  - secrets: only SHA-256 digests (32-byte bytea), never plaintext tokens or confirmation ids;
+ *    the one exception is genie_held_confirmations, which stores them AES-256-GCM encrypted under
+ *    a key that is never in the database or the repository (V2.2)
  *  - catalogue ids are the official dataset ids (R001…, D0001…), kept verbatim
  *  - timestamps: timestamptz, server time
  * Invariants the domain layer also enforces are repeated here as constraints so that a bug
@@ -696,5 +698,46 @@ export const genieMessages = pgTable(
       'genie_messages_usage_nonneg',
       sql`coalesce(${t.inputTokens}, 0) >= 0 and coalesce(${t.outputTokens}, 0) >= 0 and coalesce(${t.toolCalls}, 0) >= 0 and coalesce(${t.providerMs}, 0) >= 0 and coalesce(${t.totalMs}, 0) >= 0`,
     ),
+  ],
+);
+
+/**
+ * V2.2: the confirmation id Genie holds between showing a preview and the user's approval,
+ * encrypted (AES-256-GCM) under an application key that is never stored in the database. At most
+ * one row per conversation; rows are deleted when used, replaced or superseded, and purged once
+ * expired. The additional authenticated data binds the ciphertext to every plaintext column, so
+ * a row copied to another user, conversation, action, confirmation or expiry does not decrypt.
+ * Nothing here is needed to recover an order: outcomes are read from `orders` by
+ * `confirmation_row_id`, which conversation state also records.
+ */
+export const genieHeldConfirmations = pgTable(
+  'genie_held_confirmations',
+  {
+    conversationId: uuid('conversation_id')
+      .primaryKey()
+      .references(() => genieConversations.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    actionId: uuid('action_id').notNull(),
+    confirmationRowId: uuid('confirmation_row_id')
+      .notNull()
+      .references(() => confirmations.id, { onDelete: 'cascade' }),
+    keyId: text('key_id').notNull(),
+    iv: bytea('iv').notNull(),
+    /** Ciphertext followed by the 16-byte GCM tag. */
+    sealed: bytea('sealed').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('genie_held_confirmations_expires_idx').on(t.expiresAt),
+    index('genie_held_confirmations_user_idx').on(t.userId),
+    check('genie_held_confirmations_iv_len', sql`octet_length(${t.iv}) = 12`),
+    check(
+      'genie_held_confirmations_sealed_len',
+      sql`octet_length(${t.sealed}) between 17 and 4096`,
+    ),
+    check('genie_held_confirmations_key_id', sql`${t.keyId} ~ '^[A-Za-z0-9_-]{1,32}$'`),
   ],
 );

@@ -86,7 +86,7 @@ The first four rows add up to the 43.2% that the summary script reports as a sin
 - **Pool size:** in the baseline, the pool reaches its maximum of 10 connections from 10 users upwards, with up to 8–9 active at once (`V2_1_BENCHMARK_BASELINE.md`).
 - **Driver metrics:** the driver exposes no wait time, so how long requests queue for a connection is **not measured**. A V2.4 metric is planned.
 - **Proven, availability defect K-06** (`V2_1_FAULT_INJECTION.md`):
-  - A code path that waits for a second pooled connection while holding a transaction can exhaust the pool permanently.
+  - Under a specific concurrent request pattern, the pool can become permanently unavailable.
   - Details are withheld from this public document until the owner decides on the competition deployment.
   - Separately, the V1 database client has no statement timeout, no idle-in-transaction timeout and no pool acquire timeout. A stuck transaction therefore never ends by itself (configuration in `src/server/db/client.ts`).
 
