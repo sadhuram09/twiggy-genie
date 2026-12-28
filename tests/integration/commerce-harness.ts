@@ -102,12 +102,14 @@ export async function createHarness(
     limits?: RateLimits;
     mcpTimeoutMs?: number;
     mcpAllowedOrigins?: string[];
+    /** Pool size (default 12). Small pools expose transactions that wait for a second connection. */
+    dbMax?: number;
     genie?: { model: LanguageModel; modelId?: string; limits?: Partial<GenieLimits> };
   } = {},
 ): Promise<Harness> {
   await resetTestDatabase();
   await runMigrations(testDatabaseUrl);
-  const db = createDatabase(testDatabaseUrl, { max: 12 });
+  const db = createDatabase(testDatabaseUrl, { max: opts.dbMax ?? 12 });
   const { parsed, datasetSha256 } = await officialDataset();
   await ingestCatalog(db, parsed, datasetSha256);
   const catalog = new CatalogService(db);

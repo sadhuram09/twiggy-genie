@@ -1,0 +1,60 @@
+name: Benchmark (manual)
+
+# Manually triggered only: benchmarks never run on push. They run against a disposable PostgreSQL
+# service on the runner, with no secrets, no model keys and no deployment. Runner results are
+# labelled "ci-runner" and are not comparable with the local baseline or with production.
+on:
+  workflow_dispatch:
+    inputs:
+      stages:
+        description: Concurrent users per stage
+        default: '1,5,10,20'
+      repeats:
+        description: Runs per stage
+        default: '3'
+      duration:
+        description: Measured seconds per run
+        default: '20'
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U ci" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - run: corepack enable pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Fetch official dataset and verify SHA-256 (git-ignored; the seed needs it)
+        run: pnpm dataset:fetch
+      - run: pnpm build
+      - name: Run the baseline (REST, MCP, idle sweep)
+        env:
+          BENCH_DB_ADMIN_URL: postgres://ci:ci@127.0.0.1:5432/postgres
+          PGPASSWORD: ci
+          BENCH_STAGES: ${{ inputs.stages }}
+          BENCH_REPEATS: ${{ inputs.repeats }}
+          BENCH_DURATION: ${{ inputs.duration }}
+          BENCH_OUT: ${{ runner.temp }}/bench
+        run: scripts/bench/baseline.sh ci-runner
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench-results
+          path: ${{ runner.temp }}/bench/*.jsonl
