@@ -1,6 +1,6 @@
 # V2 target architecture (proposed)
 
-- **Status:** design only. Nothing here is implemented. Every component below is marked **proposed**. V1 behaviour is the baseline, and anything not mentioned stays as it is in `ARCHITECTURE.md`.
+- **Status:** design, partly implemented: §2.1 in V2.2, §2.2–2.4 in V2.3 (each section says so). Components not marked as implemented are **proposed**. V1 behaviour is the baseline, and anything not mentioned stays as it is in `ARCHITECTURE.md`.
 - **Design principle:** add depth where V1 has a verified gap (`V2_CURRENT_STATE_AUDIT.md`), and keep PostgreSQL as the only stateful dependency unless a measurement shows it is insufficient. A new technology has to remove a limitation that can be named.
 
 ## 1. Overview
@@ -10,23 +10,23 @@ Browser (React)        External MCP clients
    │ cookie session        │ V1 bearer tg_…  |  OAuth access token (proposed)
    ▼                       ▼
 ┌──────────────────────── Node process (one or more, stateless) ────────────────────────┐
-│ HTTP (Hono): CSP, CSRF, auth ── Idempotency layer (proposed)                           │
+│ HTTP (Hono): CSP, CSRF, auth ── Idempotency layer (V2.3) ── shared limiters (V2.3)     │
 │   ├─ REST API ─┐                                                                       │
 │   ├─ /mcp ─────┼─► Commerce services (cart, checkout, orders, profile, restrictions*)  │
 │   └─ /genie ───┘        ▲ row locks + versions + idempotent place                      │
 │        │                 │ (MCP over HTTP, unchanged)                                   │
 │        ▼                 │                                                              │
 │   Genie agent ── Orchestrator* (breakers, budgets, fallback) ── providers (Gemini/Groq) │
-│        │   Durable held confirmations* (AES-GCM)  Leases with epoch*                    │
+│        │   Durable held confirmations (V2.2)  Fenced leases with epoch (V2.3)           │
 │   Telemetry* (OTel spans + metrics, privacy filter)                                     │
 └─────────────────────────────────────────────────────────────────────────────────────────┘
                        │
                  PostgreSQL (Neon / local): the only shared state
-   carts, confirmations, orders, genie_conversations, genie_held_confirmations*,
-   idempotency_keys*, rate_limit_buckets*, order_restrictions*, ai_usage_daily*, consent_requests*
+   carts, confirmations, orders, genie_conversations, genie_held_confirmations (V2.2),
+   idempotency_keys (V2.3), rate_limit_buckets (V2.3), order_restrictions*, ai_usage_daily*, consent_requests*
 ```
 
-An asterisk (*) marks a proposed new component or table.
+An asterisk (*) marks a proposed new component or table; a version marks one that is implemented.
 
 ## 2. Components
 
@@ -53,32 +53,50 @@ The design as built is in `V2_2_DURABLE_CONFIRMATIONS.md`. In brief:
 - An expired confirmation is always withdrawn, and with `settle` any unplaced one is too. Every `none` is therefore final.
 - Genie says "nothing was ordered" only after `none`. If the check fails, it says the outcome is unknown.
 
-### 2.2 Leases with renewal and an epoch (WS2; fixes L-04)
+### 2.2 Leases with renewal and an epoch (WS2; fixes L-04) — implemented in V2.3
 
-`genie_conversations` gains `lease_token uuid` and `lease_epoch bigint`.
-- **Acquire:** set `busy_until = now()+short_lease`, `lease_token = gen_random_uuid()` and `lease_epoch = lease_epoch+1`, only where the lease has expired. `RETURNING` gives the token and the epoch.
-- **Renew:** every lease/3, extend `busy_until` only `WHERE lease_token = $token`.
-- **Commit and release:** the state write requires `lease_token = $token AND state_version = $v`.
-- **Stale turn:** if renewal fails, the turn aborts before it emits a confirmation card or makes any write. A stale turn's state commit matches no row, so it changes nothing.
-- **Effect:** the lease can drop from the turn timeout plus 75 s to about 30 s, renewed while the turn runs, which recovers faster after a crash.
+The design as built is in `V2_3_DISTRIBUTED_STATE.md` §5. In brief:
+- **Columns:** `genie_conversations.lease_token` (uuid) and `lease_epoch` (bigint).
+- **Acquire:** one conditional `UPDATE` (expired leases only) sets `busy_until`, a random token and `epoch + 1`.
+- **Renew:** every lease/3 (default lease 30 s), only `WHERE lease_token = $token`.
+- **Release:** clears the lease only `WHERE lease_token = $token`, so a late worker never releases a newer holder's lease.
+- **Fencing:** every write transaction of a turn starts with `SELECT … WHERE id = $conv AND lease_token = $token FOR SHARE`. That covers the state save, messages, the vault, and MCP tool calls made with the turn's lease-bound token.
+- **Heartbeat:**
+  - On a lost lease, the turn aborts.
+  - On a renewal that keeps failing, it aborts before the lease could expire.
+  - There is a maximum turn duration.
+- **Effect:** the lease dropped from the turn timeout plus 75 s to 30 s, renewed while the turn runs.
 
-### 2.3 Idempotency layer (WS2; fixes L-05)
+```
+turn A: acquire(token a, epoch n) ─ renew ─ renew ─ ✗ stalls …………… write → FOR SHARE finds no row → LEASE_LOST (rolled back)
+turn B:                       (lease expired) acquire(token b, epoch n+1) ─ writes succeed ─ release(b)
+```
 
-- **Table:** `idempotency_keys(user_id, scope, key, request_hash, state, response jsonb, created_at)`, with PK `(user_id, scope, key)` and a 24 h TTL.
-- **Scopes:** `genie.message`, `cart.mutation`, `checkout.place`. The last needs no key, because a confirmation already makes placement idempotent.
-- **Genie protocol:** the browser sends an `Idempotency-Key` with each message.
-  - **Repeat of a completed message:** replay the stored final message and events summary, with `replayed: true`.
-  - **Repeat while in progress:** 409 `IN_PROGRESS`.
-  - **Same key, different body:** 422.
+### 2.3 Idempotency layer (WS2; fixes L-05) — implemented in V2.3
+
+The design as built is in `V2_3_DISTRIBUTED_STATE.md` §4:
+- **Table:** `idempotency_keys(user_id, scope, key_hash, request_hash, status, conversation_id, lease_epoch, response_status, response, …, expires_at)`, with PK `(user_id, scope, key_hash)` and a 24 h retention.
+- **Scopes:** `cart.mutation`, `genie.message`, `genie.action` and `genie.preview`. Placement needs no key: a confirmation already makes it idempotent.
+- **REST:** the claim and the mutation happen in one transaction; a concurrent duplicate waits, then replays.
+- **Genie:** the claim and the user message are written together under the lease; the reply, the state and the outcome are written together.
+  - A completed request replays (`replayed: true`, `Idempotent-Replayed: true`).
+  - A running one gets 409 `IDEMPOTENCY_IN_PROGRESS`.
+  - An interrupted one is reported, never re-run.
+  - The same key with a different request gets 422.
 - **Compatibility:** the header is optional. Without it, V1 behaviour is unchanged.
 
-### 2.4 Shared limits (WS2; fixes L-02, L-03)
+### 2.4 Shared limits (WS2; fixes L-02, L-03) — implemented in V2.3
 
-- **`rate_limit_buckets`** holds sliding-window counters, updated atomically with an upsert. Limiters are tiered:
-  - **shared (database):** login, register, eval-token, Genie turns, MCP writes, accounts per day
-  - **local (memory):** per-request API and MCP reads, at their limit divided by the configured `INSTANCE_COUNT`
-- **Concurrency cap:** a global cap on active turns is enforced by counting live leases (`busy_until > now()`) in the acquire statement. No extra table is needed.
-- **Failure mode:** if the database is unavailable, requests already fail. A limiter error **fails closed** for auth routes and **open to the local limiter** for reads.
+The design as built is in `V2_3_DISTRIBUTED_STATE.md` §8:
+- **`rate_limit_buckets`:**
+  - fixed, epoch-aligned windows, one atomic upsert per hit;
+  - keys stored as HMAC digests;
+  - batched purge every 5 minutes.
+- **Shared tier (database):** login (per IP and per e-mail address), registration, evaluation tokens (per IP and global), accounts per day, token creation, MCP calls per token, and Genie turns per user.
+- **Local tier (memory):** the per-request REST budget, divided by `RATE_LIMIT_INSTANCES`.
+- **Failure mode:** every shared limiter **fails closed** (503 with `Retry-After`).
+- **Concurrency cap:** still per process in V2.3; the global cap counting live leases is deferred to V2.5 (V2-D29).
+- **Database safety (added in V2.3):** statement, lock and idle-transaction timeouts; a bounded pool wait; a known rollback distinguished from an unknown commit outcome.
 
 ### 2.5 Orchestrator (WS3; fixes L-06, L-13)
 

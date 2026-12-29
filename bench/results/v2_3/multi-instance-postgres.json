@@ -1,0 +1,57 @@
+{
+  "expect": "shared",
+  "login_per_email": {
+    "ok": true,
+    "limit": 10,
+    "attempts": 25,
+    "allowed": 10,
+    "statuses": {
+      "401": 10,
+      "429": 15
+    }
+  },
+  "eval_token_per_ip": {
+    "ok": true,
+    "limit": 60,
+    "attempts": 130,
+    "created": 60,
+    "statuses": {
+      "201": 60,
+      "429": 70
+    }
+  },
+  "mcp_per_token": {
+    "ok": true,
+    "limit": 300,
+    "attempts": 400,
+    "allowed": 300,
+    "statuses": {
+      "200": 300,
+      "429": 100
+    }
+  },
+  "keyed_add_across_processes": {
+    "ok": true,
+    "deliveries": 40,
+    "statuses": {
+      "200": 40
+    },
+    "quantity": 1
+  },
+  "outage_and_recovery": {
+    "ok": true,
+    "during": {
+      "A GET /api/cart": "503 SERVICE_UNAVAILABLE",
+      "A POST /api/auth/login": "503 SERVICE_UNAVAILABLE",
+      "A POST /api/cart/items (keyed)": "503 SERVICE_UNAVAILABLE",
+      "A GET /readyz": "503",
+      "B GET /api/cart": "503 SERVICE_UNAVAILABLE",
+      "B POST /api/auth/login": "503 SERVICE_UNAVAILABLE",
+      "B POST /api/cart/items (keyed)": "503 SERVICE_UNAVAILABLE",
+      "B GET /readyz": "503"
+    },
+    "recovered_ms_after_restart": 117,
+    "cart_quantity_after": 1
+  },
+  "failures": 0
+}

@@ -55,7 +55,16 @@ As built, two points differ from the plan below: a missing key in production sto
   - A placement that resumes after a restart creates exactly one order (an assertion on the unique constraint).
 - **Rollback:** unset the key, and the vault falls back to memory. The table can stay, because it is unused. **Reconciliation of uncertain placements (K-01) has no switch.** A rollback must never bring back the wrong "nothing was ordered" reply (V2.1 rule: a switch never reopens a known critical defect).
 
-### V2.3 Distributed state (WS2)
+### V2.3 Distributed state (WS2) — done (see `V2_3_DISTRIBUTED_STATE.md`)
+
+As built, these points differ from the plan below:
+- **Switches.** Idempotency is opt-in per request (no `IDEMPOTENCY` switch), the shared-limit switch is `RATE_LIMIT_STORE=memory`, and lease renewal and fencing have no switch, because turning them off would reopen K-04.
+- **Fencing goes further.** Every write transaction of a turn is fenced, including its MCP tool calls (through a lease-bound token) and the vault, not only the state commit.
+- **Windows.** The shared limiter uses fixed windows, not sliding ones (one upsert per hit).
+- **Turn cap.** The global turn cap that counts live leases is deferred to V2.5; the cap stays per process.
+- **Added.** Database timeouts, a bounded pool wait, the known-rollback versus unknown-outcome distinction (O-01), outage answers of 503 instead of 500, and redaction of query parameters in logs.
+- **Rate limits held exactly** across two processes (target: within 5%). There were 0 duplicate increments with 50 concurrent duplicate deliveries, and 0 duplicate orders.
+
 
 - **Migrations:** `idempotency_keys`, `rate_limit_buckets`, and `lease_token` and `lease_epoch` on `genie_conversations`.
 - **Changes:**

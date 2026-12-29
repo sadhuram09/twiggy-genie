@@ -1,0 +1,41 @@
+{
+  "expect": "memory",
+  "login_per_email": {
+    "ok": true,
+    "limit": 10,
+    "attempts": 25,
+    "allowed": 20,
+    "statuses": {
+      "401": 20,
+      "429": 5
+    }
+  },
+  "eval_token_per_ip": {
+    "ok": true,
+    "limit": 60,
+    "attempts": 130,
+    "created": 119,
+    "statuses": {
+      "201": 119,
+      "429": 11
+    }
+  },
+  "mcp_per_token": {
+    "ok": true,
+    "limit": 300,
+    "attempts": 400,
+    "allowed": 400,
+    "statuses": {
+      "200": 400
+    }
+  },
+  "keyed_add_across_processes": {
+    "ok": true,
+    "deliveries": 40,
+    "statuses": {
+      "200": 40
+    },
+    "quantity": 1
+  },
+  "failures": 0
+}

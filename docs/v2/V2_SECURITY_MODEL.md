@@ -46,19 +46,23 @@
 | The key is missing at startup | **V2.2 as built:** production refuses to start unless `GENIE_VAULT=memory` is set explicitly (a rollback that only loses pending approvals on restart); malformed keys always stop startup. Never store plaintext. The order-outcome check runs either way. |
 | An IV is reused | 96-bit random IV for every encryption, far fewer than 2^32 encryptions per key, rotation by key id. |
 
-### 3.2 Idempotency keys
+### 3.2 Idempotency keys — implemented in V2.3
 
-| Threat | Control |
+| Threat | Control (as built, `V2_3_DISTRIBUTED_STATE.md` §4) |
 |---|---|
-| Another user's key is used to read their stored response | The PK includes `user_id`, so lookups are always scoped to the authenticated user. |
-| A key is reused with a changed body | The request hash is compared, so a different body returns 422. |
-| Stored responses leak secrets | Only final assistant text and an event summary are stored. Confirmation ids are never stored (they were never in responses). |
-| Table growth or abuse | 24 h TTL, purged hourly. The keys count against the existing per-user limits. |
+| Another user's key is used to read their stored response | The PK is `(user_id, scope, key_hash)`, and every lookup is scoped to the authenticated user. Genie records are also bound to the conversation. |
+| A key is reused with a changed body | The canonical request digest is compared; a different request gets 422 and changes nothing. |
+| A stored response leaks a secret | Stored outcomes are the events the browser already receives, which never contain a confirmation id; a test asserts no `cnf_` value is stored. Only the SHA-256 of the client's key is stored. |
+| A partially executed turn is replayed | Never: an interrupted turn is answered with `REQUEST_INTERRUPTED` and is not re-run. |
+| Table growth or abuse | 24 h retention, hourly batched purge that keeps live turns; responses are capped at 64 KB (check constraint); the keyed requests count against the existing limits. |
 
-### 3.3 Leases and limits
+### 3.3 Leases and limits — implemented in V2.3
 
-- **Lease token:** a random UUID compared in SQL. **Epoch:** increases with every acquisition. A stale turn cannot commit state or emit a card.
-- **Shared limiter failures:** auth routes **fail closed**, and reads **fall back** to the in-memory limiter. Limits are never weakened silently, and client IP extraction stays `CLIENT_IP_HEADER=cf-connecting-ip` (as decided in V1). V1 keeps raw IPs only in in-memory limiter keys. Because V2 would persist those keys in `rate_limit_buckets`, it stores HMAC-SHA-256(IP) instead (new in V2), and never logs IPs.
+- **Lease token and epoch:** a random UUID compared in SQL, and an epoch that increases with every acquisition. Fencing is checked inside **every** write transaction of a turn, including MCP tool calls made with the turn's lease-bound token, so a stale worker cannot change the cart, the vault or an order (V2-D25).
+- **Shared limiter failures fail closed** for every shared limiter (V2-D27): a refused request gets 503 with `Retry-After`, never unlimited access. This replaces the earlier proposal of falling back to the in-memory limiter for reads; the per-request REST budget, which guards reads, is in memory anyway.
+- **Client IP extraction is unchanged:** `CLIENT_IP_HEADER=cf-connecting-ip` in production (as decided in V1), otherwise the socket address.
+- **Stored keys:** `rate_limit_buckets` stores HMAC-SHA-256(limiter name, key) under a secret derived from the vault key (V2-D28), never a raw IP, e-mail address or token id. IPs are never logged.
+- **Logs:** a failed query's bound parameters are removed from logged errors (V2.3), so no token hash or e-mail address reaches the logs through a database error.
 
 ### 3.4 Restrictions (WS4)
 

@@ -3,7 +3,7 @@ import { serve } from '@hono/node-server';
 import { createApp } from './app.js';
 import { CatalogService } from './catalog/service.js';
 import { setHashConcurrency } from './auth/passwords.js';
-import { defaultRateLimits, purgeRateLimitBuckets } from './auth/rate-limit.js';
+import { defaultRateLimits, limiterHashKey, purgeRateLimitBuckets } from './auth/rate-limit.js';
 import { createCommerceServices } from './commerce/index.js';
 import { ConfigError, loadConfig } from './config.js';
 import { createDatabase } from './db/client.js';
@@ -133,13 +133,21 @@ export function startServer(opts: StartOptions = {}): void {
   if (!sharedLimits) {
     logger.warn('rate limits are per instance (RATE_LIMIT_STORE=memory or no database)');
   }
+  // V2.2: decided before anything listens, so a bad key configuration stops startup.
+  const vaultChoice = chooseVault(config);
+  // V2.3: stored limiter keys are HMAC digests under a secret derived from the vault key.
+  const activeVaultKey =
+    vaultChoice.kind === 'durable' ? vaultChoice.ring.key(vaultChoice.ring.activeKeyId) : undefined;
   const limits = defaultRateLimits({
     genieTurnsPerHour: config.GENIE_TURNS_PER_HOUR,
     ...(opts.registerPerIpPerHour !== undefined
       ? { registerPerIpPerHour: opts.registerPerIpPerHour }
       : {}),
     accountsPerDay: config.ACCOUNTS_PER_DAY,
-    shared: sharedLimits && db ? { db } : null,
+    shared:
+      sharedLimits && db
+        ? { db, hashKey: activeVaultKey ? limiterHashKey(activeVaultKey) : null }
+        : null,
     apiInstances: config.RATE_LIMIT_INSTANCES,
   });
   // V2.3 housekeeping: expired rate-limit windows (every 5 minutes, batched).
@@ -166,8 +174,6 @@ export function startServer(opts: StartOptions = {}): void {
   const genieStore = db
     ? new ConversationStore(db, () => new Date(), config.GENIE_RETENTION_DAYS)
     : null;
-  // V2.2: decided before anything listens, so a bad key configuration stops startup.
-  const vaultChoice = chooseVault(config);
   const genieVault =
     db && genieStore
       ? createVault(vaultChoice, db, () => new Date(), logger.child({ component: 'genie' }))

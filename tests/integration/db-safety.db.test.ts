@@ -1,8 +1,14 @@
+import { createHash, createHmac } from 'node:crypto';
+
 import postgres from 'postgres';
 import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { PgRateLimiter, purgeRateLimitBuckets } from '../../src/server/auth/rate-limit.js';
+import {
+  limiterHashKey,
+  PgRateLimiter,
+  purgeRateLimitBuckets,
+} from '../../src/server/auth/rate-limit.js';
 import { withTx } from '../../src/server/commerce/context.js';
 import { createCommerceServices } from '../../src/server/commerce/index.js';
 import { createDatabase } from '../../src/server/db/client.js';
@@ -216,6 +222,25 @@ describe('shared rate limiter (PostgreSQL)', () => {
       { t: string }[]
     >`select row_to_json(b)::text as t from rate_limit_buckets b`;
     for (const r of dump) expect(r.t).not.toContain('person@example.com');
+  });
+
+  it('with a server secret the stored digest is an HMAC, not a guessable plain hash', async () => {
+    const secret = limiterHashKey(Buffer.alloc(32, 7));
+    const l = new PgRateLimiter(h.db, 'probe_hmac', 5, 60_000, Date.now, secret);
+    await l.hit('203.0.113.9');
+    const [row] = await h.db.sql<{ k: Buffer }[]>`
+      select key_hash as k from rate_limit_buckets where name = 'probe_hmac'`;
+    const material = 'probe_hmac\u0000203.0.113.9';
+    expect(row!.k.equals(createHash('sha256').update(material, 'utf8').digest())).toBe(false);
+    expect(row!.k.equals(createHmac('sha256', secret).update(material, 'utf8').digest())).toBe(
+      true,
+    );
+    // Instances sharing the secret count together.
+    const other = new PgRateLimiter(h.db, 'probe_hmac', 5, 60_000, Date.now, secret);
+    await other.hit('203.0.113.9');
+    const [count] = await h.db.sql<{ hits: number }[]>`
+      select hits from rate_limit_buckets where name = 'probe_hmac'`;
+    expect(count?.hits).toBe(2);
   });
 
   it('expired windows are deleted in batches; current ones are kept', async () => {

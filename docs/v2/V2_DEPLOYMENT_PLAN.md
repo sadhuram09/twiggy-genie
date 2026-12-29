@@ -34,6 +34,12 @@
 - **Additive only during V2** (new tables and nullable columns, then backfill). Every V2 migration must be safe to apply to a database still used by V1 code: V1 ignores the new tables and columns.
 - **Testing:** every migration is tested on a fresh database and on a copy of the V1 schema at `b85dbb5` (migrate up and seed twice, plus `db:check`).
 - **Runtime privileges:** a migration that creates a table also grants the runtime role exactly what it needs (as V1 does for `twiggy_app`).
+  - *As built (V2.2, V2.3):* no migration contains a `GRANT`. New tables get exactly `SELECT, INSERT, UPDATE, DELETE` for `twiggy_app` through the default privileges set by `scripts/db/app-role.sql`. This works only when the migration runs as the role that ran that script, which is the owner role in `MIGRATION_DATABASE_URL`, as in production since M7B.
+  - *Verified for `0008` (V2.3):* starting from the V1 schema at `b85dbb5`, the following was checked:
+    - `app-role.sql` was applied, then the V2.3 migrations and seed were run twice;
+    - the runtime role holds exactly those four privileges on `idempotency_keys` and `rate_limit_buckets`;
+    - the backend, MCP and Genie smoke tests pass with the server connected as `twiggy_app`, with no permission errors;
+    - the role still cannot run DDL.
 - **Local runs:** never run `pnpm db:migrate` or `db:seed` locally. They read `.env`, which points at production. V2 local scripts call `scripts/db/migrate.ts` and `scripts/db/seed.ts` directly with an explicit local `DATABASE_URL` and `MIGRATION_DATABASE_URL`. V2.1 adds a guard: these scripts refuse a non-local host unless `--confirm-remote` is passed.
 
 ## 4. Configuration (new, all optional, with defaults equal to V1 behaviour)

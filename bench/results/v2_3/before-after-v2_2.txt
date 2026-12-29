@@ -1,0 +1,13 @@
+ × |integration| tests/integration/v23-black-box.db.test.ts > K-03: REST cart mutations with an Idempotency-Key > a retry of the same keyed add (its first response lost) is applied once 311ms
+   → expected [ 2 ] to deeply equal [ 1 ]
+ × |integration| tests/integration/v23-black-box.db.test.ts > K-03: REST cart mutations with an Idempotency-Key > 20 concurrent deliveries of one keyed add increment once 1114ms
+   → expected [ 20 ] to deeply equal [ 1 ]
+ × |integration| tests/integration/v23-black-box.db.test.ts > K-03: REST cart mutations with an Idempotency-Key > reusing a key for a different change is refused and changes nothing 147ms
+   → expected 200 to be 422 // Object.is equality
+ × |integration| tests/integration/v23-black-box.db.test.ts > K-02: Genie messages with an Idempotency-Key > a retry of a completed keyed message runs no second model turn and repeats no tool call 2628ms
+   → expected 4 to be 2 // Object.is equality
+ × |integration| tests/integration/v23-black-box.db.test.ts > K-04: a turn whose conversation was taken over > cannot change the cart or save its reply after another worker took over 733ms
+   → expected [ 5 ] to deeply equal []
+ ✓ |integration| tests/integration/v23-black-box.db.test.ts > V2.2 regressions (pass on both) > approving the same preview twice places one order 789ms
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 5 ⎯⎯⎯⎯⎯⎯⎯
+      Tests  5 failed | 1 passed (6)

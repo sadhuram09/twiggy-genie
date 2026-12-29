@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, hkdfSync } from 'node:crypto';
 
 import type { Database } from '../db/client.js';
 
@@ -92,13 +92,22 @@ export class PgRateLimiter implements Limiter {
     readonly limit: number,
     readonly windowMs: number,
     private readonly nowMs: () => number = Date.now,
+    /**
+     * Secret for the stored key digest (HMAC-SHA-256), shared by every instance. Without it the
+     * digest is a plain SHA-256, which hides the key but can be reversed by brute force for small
+     * key spaces such as IPv4 addresses.
+     */
+    private readonly hashKey: Buffer | null = null,
   ) {}
 
   async hit(key: string): Promise<RateLimitResult> {
     const now = this.nowMs();
     const start = Math.floor(now / this.windowMs) * this.windowMs;
     const end = start + this.windowMs;
-    const keyHash = createHash('sha256').update(`${this.name}\0${key}`, 'utf8').digest();
+    const material = `${this.name}\0${key}`;
+    const keyHash = this.hashKey
+      ? createHmac('sha256', this.hashKey).update(material, 'utf8').digest()
+      : createHash('sha256').update(material, 'utf8').digest();
     const [row] = await this.db.sql<{ hits: number }[]>`
       insert into rate_limit_buckets as b (name, key_hash, window_start, hits, expires_at)
       values (${this.name}, ${keyHash}, ${new Date(start).toISOString()}::timestamptz, 1,
@@ -111,6 +120,15 @@ export class PgRateLimiter implements Limiter {
     }
     return { ok: true, retryAfterSeconds: 0 };
   }
+}
+
+/**
+ * The limiter-key secret, derived (HKDF-SHA-256, its own label) from a server secret that every
+ * instance already shares, such as the active vault key. Rotating that secret only starts the
+ * current windows afresh.
+ */
+export function limiterHashKey(secret: Buffer): Buffer {
+  return Buffer.from(hkdfSync('sha256', secret, Buffer.alloc(0), 'twiggy rate-limit keys v1', 32));
 }
 
 /** Deletes expired shared counters in batches (index on expires_at); returns how many. */
@@ -140,7 +158,7 @@ export interface RateLimitOptions {
    * V2.3: where shared limits live. 'postgres' (default when a database is given) counts across
    * every instance; 'memory' is the V1 per-instance behaviour (rollback).
    */
-  shared?: { db: Database; nowMs?: () => number } | null;
+  shared?: { db: Database; nowMs?: () => number; hashKey?: Buffer | null } | null;
   /** Instances behind the load balancer; the local per-request API budget is divided by it. */
   apiInstances?: number;
 }
@@ -156,7 +174,7 @@ export function defaultRateLimits(opts: RateLimitOptions = {}): RateLimits {
   const shared = opts.shared ?? null;
   const make = (name: string, limit: number, windowMs: number): Limiter =>
     shared
-      ? new PgRateLimiter(shared.db, name, limit, windowMs, shared.nowMs)
+      ? new PgRateLimiter(shared.db, name, limit, windowMs, shared.nowMs, shared.hashKey ?? null)
       : new RateLimiter(limit, windowMs);
   const instances = Math.max(1, opts.apiInstances ?? 1);
   return {
