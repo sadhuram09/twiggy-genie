@@ -5,6 +5,7 @@ import { CartMutationSchema } from '../commerce/cart.js';
 import { PreviewInputSchema } from '../commerce/checkout.js';
 import { DomainError } from '../commerce/errors.js';
 import { HttpError } from '../http/errors.js';
+import type { WriteFence } from '../db/fence.js';
 import {
   CancelOutput,
   CancelToolInput,
@@ -41,6 +42,8 @@ export interface McpCaller {
   readonly tokenId: string;
   readonly kind: 'mcp' | 'genie';
   readonly requestId: string;
+  /** V2.3: a Genie token's conversation lease; every transaction of the call is fenced by it. */
+  readonly fence?: WriteFence;
 }
 
 export interface ToolAnnotations {
@@ -254,6 +257,9 @@ const NEXT_ACTION: Record<string, string> = {
   ALLERGEN_UNVERIFIABLE:
     'No dish can be confirmed free of this allergen. Tell the user; do not retry or work around it.',
   RESTAURANT_CLOSED: 'Choose an open restaurant (search_restaurants returns open ones only).',
+  OUTCOME_UNKNOWN:
+    'The outcome is unknown. Check with view_cart or track_order before doing anything else; place_order may be repeated with the same confirmation_id (never a second order).',
+  CONVERSATION_LEASE_LOST: 'Stop: a newer request now owns this conversation.',
   OUT_OF_DELIVERY_AREA: 'Only restaurants in the delivery city can deliver. Search there.',
   CART_RESTAURANT_CONFLICT:
     'Ask the user whether to replace the cart; only if they agree, retry with replace_cart=true.',

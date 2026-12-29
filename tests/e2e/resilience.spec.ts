@@ -103,3 +103,28 @@ test('a connection dropped after Genie took the message offers no blind resend (
   await expect(notice).toContainText('Genie received this message');
   await expect(notice.getByRole('button', { name: 'Try again' })).toHaveCount(0);
 });
+
+test('a reply lost after Genie finished is recovered by a keyed retry, without a second turn (V2.3 K-02)', async ({
+  page,
+}) => {
+  await quickStart(page);
+  // First attempt: the server runs the whole turn, but the browser only sees a reset
+  // connection. The automatic retry carries the same Idempotency-Key and is answered from the
+  // server's record instead of running the turn (and its add_to_cart) again.
+  const keys: string[] = [];
+  await page.route('**/api/genie/conversations/*/messages', async (route) => {
+    keys.push(route.request().headers()['idempotency-key'] ?? '');
+    if (keys.length > 1) return route.continue();
+    await route.fetch().catch(() => undefined);
+    await route.abort('connectionreset');
+  });
+  await send(page, 'add paneer');
+  await settled(page);
+  await expect(page.locator('.msg-genie').last()).toContainText('Done, your cart is updated.');
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
+  expect(keys[1]).toBe(keys[0]);
+  const res = await page.request.get('/api/cart');
+  const lines = ((await res.json()) as { cart: { lines: { quantity: number }[] } }).cart.lines;
+  expect(lines.map((l) => l.quantity)).toEqual([1]); // added once, not twice
+});

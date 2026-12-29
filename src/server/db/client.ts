@@ -11,6 +11,11 @@ export type Sql = postgres.Sql;
 export interface Database {
   readonly sql: Sql;
   readonly orm: Orm;
+  /**
+   * V2.3: how long `withTx` waits for a pooled connection before giving up (the transaction is
+   * then abandoned before it starts, so it can never run late). null = no limit.
+   */
+  readonly acquireTimeoutMs: number | null;
   /** Resolves when `SELECT 1` succeeds within the timeout; rejects otherwise. */
   ping(timeoutMs?: number): Promise<void>;
   close(): Promise<void>;
@@ -45,11 +50,43 @@ export function normalizeDatabaseUrl(databaseUrl: string): string {
   return url.toString();
 }
 
-export function createDatabase(databaseUrl: string, options: { max?: number } = {}): Database {
+/**
+ * V2.3 server-side limits, sent as session parameters when each connection starts, so no query,
+ * lock wait or open transaction can hold a pooled connection indefinitely. 0 disables one.
+ * Scripts (migrations, catalogue import) create clients without them.
+ */
+export interface DbTimeouts {
+  statementTimeoutMs: number;
+  lockTimeoutMs: number;
+  idleInTransactionTimeoutMs: number;
+  acquireTimeoutMs: number;
+}
+
+export const SERVER_DB_TIMEOUTS: DbTimeouts = {
+  statementTimeoutMs: 15_000,
+  lockTimeoutMs: 5_000,
+  idleInTransactionTimeoutMs: 30_000,
+  acquireTimeoutMs: 10_000,
+};
+
+export function createDatabase(
+  databaseUrl: string,
+  options: { max?: number; timeouts?: DbTimeouts | null; applicationName?: string } = {},
+): Database {
+  const t = options.timeouts ?? null;
+  const connection: Record<string, string> = {
+    application_name: options.applicationName ?? 'twiggy-genie',
+  };
+  if (t) {
+    connection['statement_timeout'] = String(t.statementTimeoutMs);
+    connection['lock_timeout'] = String(t.lockTimeoutMs);
+    connection['idle_in_transaction_session_timeout'] = String(t.idleInTransactionTimeoutMs);
+  }
   const sql = postgres(normalizeDatabaseUrl(databaseUrl), {
     max: options.max ?? 10,
     idle_timeout: 30,
     connect_timeout: 5,
+    connection,
     // Never let the driver print queries or parameters.
     debug: false,
     onnotice: () => undefined,
@@ -62,6 +99,7 @@ export function createDatabase(databaseUrl: string, options: { max?: number } = 
   return {
     sql,
     orm,
+    acquireTimeoutMs: t && t.acquireTimeoutMs > 0 ? t.acquireTimeoutMs : null,
     async ping(timeoutMs = 2_000) {
       let timer: NodeJS.Timeout | undefined;
       const timeout = new Promise<never>((_, reject) => {

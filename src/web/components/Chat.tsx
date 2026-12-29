@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { DishCard, GenieEvent } from '../../shared/genie-events';
 import type { ConversationDetail, ConversationSummary, OrderSummary, Profile } from '../lib/api';
-import { ApiError, api, streamMessage } from '../lib/api';
+import { ApiError, api, idempotencyKey, mutate, RESEND_WITH_KEY, streamMessage } from '../lib/api';
 import { budgetFirst, budgetFit } from '../lib/budget';
 import { DIET_LABEL, allergenLabel, inr } from '../lib/format';
 import { href } from '../lib/router';
@@ -204,17 +204,44 @@ export function Chat({
     const ac = new AbortController();
     abortRef.current = ac;
     let started = false;
+    let stillRunning = false;
     const seen: GenieEvent[] = [];
     let id: string | null = convId;
-    try {
-      id = await ensureConversation();
-      for await (const e of streamMessage(id, message, ac.signal, input)) {
+    // V2.3 (K-02): one key per message. A retry under the same key is answered from the
+    // server's record (or runs once if the first attempt never arrived); never a second turn.
+    const key = idempotencyKey();
+    const consume = async (conv: string, retry: boolean) => {
+      let fresh = retry;
+      for await (const e of streamMessage(conv, message, ac.signal, input, key)) {
+        if (fresh) {
+          // The server's record of the whole turn replaces whatever arrived before the drop.
+          fresh = false;
+          seen.length = 0;
+          patchLast(() => emptyAssistant());
+        }
         started = true;
         seen.push(e);
         if (e.type === 'tool-started') setStatus(`${e.label}…`);
         if (e.type === 'cart-updated') void onCartChanged();
         if (e.type === 'state' && e.phase === 'preview_invalidated') setLiveAction(null);
         patchLast((t) => applyEvent(t, e));
+      }
+    };
+    try {
+      id = await ensureConversation();
+      try {
+        await consume(id, false);
+      } catch (first) {
+        if (!(first instanceof ApiError) || !RESEND_WITH_KEY.has(first.code)) throw first;
+        if (ac.signal.aborted) throw first;
+        setStatus('Reconnecting…');
+        await new Promise((r) => setTimeout(r, 1_500));
+        try {
+          await consume(id, true);
+        } catch (second) {
+          stillRunning = second instanceof ApiError && second.code === 'IDEMPOTENCY_IN_PROGRESS';
+          throw first;
+        }
       }
       settle(openAction, seen.some((e) => e.type === 'order-placed') ? 'approved' : 'superseded');
       if (ac.signal.aborted) {
@@ -238,8 +265,11 @@ export function Chat({
       const e = err instanceof ApiError ? err : new ApiError(0, 'NETWORK', 'Connection problem.');
       // A1-06: a dropped connection before any event does not prove the message was not
       // processed. Ask the server before offering a one-click resend of the same message.
-      const reached =
-        !started && id && TRANSPORT.has(e.code) ? await messageReached(id, message) : false;
+      const reached = stillRunning
+        ? true
+        : !started && id && TRANSPORT.has(e.code)
+          ? await messageReached(id, message)
+          : false;
       if (!started && reached !== false) {
         void onCartChanged();
         void syncState(id);
@@ -303,7 +333,7 @@ export function Chat({
     setDeciding(actionId);
     stick.current = true;
     try {
-      const r = await api<{ events: GenieEvent[] }>(
+      const r = await mutate<{ events: GenieEvent[] }>(
         'POST',
         `/genie/conversations/${convId}/actions/${actionId}`,
         { decision },
@@ -367,7 +397,7 @@ export function Chat({
     stick.current = true;
     try {
       const id = await ensureConversation();
-      const r = await api<{ events: GenieEvent[] }>(
+      const r = await mutate<{ events: GenieEvent[] }>(
         'POST',
         `/genie/conversations/${id}/preview`,
         {},
@@ -1016,7 +1046,7 @@ function DishTile({
     setState('busy');
     setError(null);
     try {
-      await api('POST', '/cart/items', {
+      await mutate('POST', '/cart/items', {
         dish_id: dish.dish_id,
         quantity: 1,
         mode: 'add',

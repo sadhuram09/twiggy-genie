@@ -23,6 +23,10 @@ REPEATS=${BENCH_REPEATS:-3}
 DURATION=${BENCH_DURATION:-30}
 WARMUP=${BENCH_WARMUP:-5}
 OUT=${BENCH_OUT:-bench/results}
+APIS=${BENCH_APIS:-rest mcp}            # V2.3: choose phases, e.g. "mcp"
+SERVER_ENV=${BENCH_SERVER_ENV:-}         # V2.3: extra server settings, e.g. "RATE_LIMIT_STORE=memory"
+LOAD_FLAGS=${BENCH_LOAD_FLAGS:-}         # V2.3: extra load.ts flags, e.g. "--idempotency"
+SWEEPS=${BENCH_SWEEPS:-1}                # V2.3: 0 skips the idle-sweep phases
 NODE=$(command -v node)
 LOGS=$(mktemp -d) # server logs stay out of the result folder (and out of git status)
 
@@ -38,7 +42,7 @@ start_server() {
   # env -i: no model keys, no .env, no production URLs reach the server.
   env -i HOME="$HOME" DATABASE_URL="$DB_URL" NODE_ENV=production HOST=127.0.0.1 PORT="$PORT" \
     GENIE_VAULT_KEYS="bench:$(openssl rand -base64 32)" GENIE_VAULT_ACTIVE_KEY_ID=bench \
-    LOG_LEVEL=warn "$NODE" dist/server/main.js > "$LOGS/server-$1.log" 2>&1 &
+    LOG_LEVEL=warn $SERVER_ENV "$NODE" dist/server/main.js > "$LOGS/server-$1.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 60); do
     curl -fsS "http://127.0.0.1:$PORT/readyz" > /dev/null 2>&1 && return 0
@@ -54,13 +58,14 @@ trap stop_server EXIT
 mkdir -p "$OUT"
 test -f dist/server/main.js || pnpm -s build
 
-for API in rest mcp; do
+for API in $APIS; do
   fresh_db
   start_server "$API"
   npx tsx scripts/bench/load.ts --base "http://127.0.0.1:$PORT" --pid "$SERVER_PID" --db "$DB_URL" \
     --api "$API" --stages "$STAGES" --repeats "$REPEATS" --warmup "$WARMUP" --duration "$DURATION" \
-    --label "$LABEL-$API" --out "$OUT"
+    --label "$LABEL-$API" --out "$OUT" $LOAD_FLAGS
   # Idle sweep cost with the orders this phase left behind (all still active).
+  [ "$SWEEPS" = 1 ] || { stop_server; continue; }
   sleep 10
   for rep in $(seq 1 "$REPEATS"); do
     npx tsx scripts/bench/load.ts --mode sweep --pid "$SERVER_PID" --db "$DB_URL" --idle 30 \
@@ -70,6 +75,7 @@ for API in rest mcp; do
 done
 
 # Idle sweep cost with no orders at all (fresh database).
+if [ "$SWEEPS" != 1 ]; then rm -rf "$LOGS"; echo "results in $OUT/$LABEL-*.jsonl"; exit 0; fi
 fresh_db
 start_server empty
 sleep 10

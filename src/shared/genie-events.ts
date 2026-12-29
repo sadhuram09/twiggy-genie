@@ -107,7 +107,13 @@ export const UsageView = z.object({
 export type UsageView = z.infer<typeof UsageView>;
 
 export const GenieEvent = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('turn-start'), turn_id: z.string(), conversation_id: z.string() }),
+  z.object({
+    type: z.literal('turn-start'),
+    turn_id: z.string(),
+    conversation_id: z.string(),
+    /** V2.3: this reply comes from an idempotency record; nothing was run again. */
+    replayed: z.boolean().optional(),
+  }),
   z.object({ type: z.literal('text-delta'), text: z.string() }),
   z.object({
     type: z.literal('tool-started'),
@@ -179,6 +185,7 @@ export const GenieEvent = z.discriminatedUnion('type', [
     turn_id: z.string(),
     policy: z.enum(POLICY_CATEGORIES),
     usage: UsageView.nullable(),
+    replayed: z.boolean().optional(),
   }),
 ]);
 export type GenieEvent = z.infer<typeof GenieEvent>;

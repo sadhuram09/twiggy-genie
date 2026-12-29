@@ -684,6 +684,33 @@ describe('A1-06: a lost reply never becomes "nothing was ordered"', () => {
     expect(await orders(uid)).toHaveLength(1); // never twice
   });
 
+  it('V2.3: a commit whose outcome is unknown (OUTCOME_UNKNOWN) is treated as uncertain: never re-run, the real outcome is reported', async () => {
+    const { uid, conv, token } = await user();
+    g.faults.lostCode = 'OUTCOME_UNKNOWN';
+    g.faults.lostAddReplies = 1;
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: CHEAP, quantity: 1, mode: 'add' } }] },
+      { text: 'Sorry, I could not add it.' },
+    );
+    const events = await turn(uid, conv, 'add the bowl');
+    expect(said(events)).toMatch(
+      /couldn't confirm whether that cart change went through; it was not repeated/,
+    );
+    const lines = (await call(h, 'GET', '/api/cart', { token })).body.cart.lines as {
+      quantity: number;
+    }[];
+    expect(lines.map((l) => l.quantity)).toEqual([1]);
+    // Placement: every reply lost with OUTCOME_UNKNOWN, the database still decides.
+    llm.clear();
+    llm.script(...addAndPreview(CHEAP), { text: 'Confirm?' });
+    const p = of(await turn(uid, conv, 'order the bowl'), 'preview')[0]!;
+    g.faults.lostPlaceReplies = 2;
+    const placed = await approve(uid, conv, p.action_id);
+    expect(said(placed)).not.toMatch(/Nothing was ordered/);
+    expect(of(placed, 'order-placed')[0]?.order.replayed).toBe(true);
+    expect(await orders(uid)).toHaveLength(1);
+  });
+
   it('an add whose reply was lost: the reply states the real cart, and the add is not repeated', async () => {
     const { uid, conv, token } = await user();
     g.faults.lostAddReplies = 1;
@@ -790,13 +817,13 @@ describe("A1-08: a turn that outlived its lease never frees a later turn's lock"
     const a = await g.store.lock(uid, conv, 1_000);
     h.clock.advance(2_000); // turn A overran its lease
     const b = await g.store.lock(uid, conv, 60_000); // turn B takes the expired lock
-    await g.store.release(uid, conv, a.leaseUntil); // turn A finishes late
+    await g.store.release(a); // turn A finishes late
     await expect(g.store.lock(uid, conv, 60_000)).rejects.toMatchObject({
       reason: 'CONVERSATION_BUSY',
     }); // B still holds it
-    await g.store.release(uid, conv, b.leaseUntil);
+    await g.store.release(b);
     const c = await g.store.lock(uid, conv, 60_000);
-    await g.store.release(uid, conv, c.leaseUntil);
+    await g.store.release(c);
   });
 });
 

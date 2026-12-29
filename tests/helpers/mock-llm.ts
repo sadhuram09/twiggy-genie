@@ -19,7 +19,8 @@ export type StepResult =
   | { calls: ToolCallSpec[]; text?: string }
   | { throws: string; status?: number; body?: string }
   | { hang: true };
-export type Step = StepResult | ((call: RecordedCall) => StepResult);
+export type Step =
+  StepResult | { gate: Promise<unknown>; then: StepResult } | ((call: RecordedCall) => StepResult);
 
 export interface RecordedCall {
   /** The provider-level prompt (system, user, assistant and tool messages). */
@@ -49,7 +50,18 @@ export class ScriptedModel {
       };
       this.calls.push(call);
       const next = this.#queue.shift() ?? { text: 'OK.' };
-      const step = typeof next === 'function' ? next(call) : next;
+      let step = typeof next === 'function' ? next(call) : next;
+      if ('gate' in step) {
+        // Waits for the test to open the gate (or for the turn to be aborted), then continues.
+        const signal = options.abortSignal;
+        const gated = step;
+        await new Promise<void>((resolve, reject) => {
+          if (signal?.aborted) reject(new Error('aborted'));
+          signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+          void gated.gate.then(() => resolve());
+        });
+        step = gated.then;
+      }
       if ('throws' in step) {
         throw Object.assign(
           new Error(step.throws),

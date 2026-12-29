@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 import type { Cart, Profile } from '../lib/api';
-import { ApiError, api } from '../lib/api';
+import { ApiError, api, mutate as keyed } from '../lib/api';
 import { allergenLabel, inr } from '../lib/format';
 import { REVIEW_EVENT } from './Chat';
 import { Button, DietMark, Icon, IconButton, Notice } from './ui';
@@ -97,7 +97,7 @@ export function CartPanel({
                     disabled={busy !== null || l.quantity <= 1}
                     onClick={() =>
                       void mutate(l.dish_id, () =>
-                        api('PATCH', `/cart/items/${l.dish_id}`, { quantity: l.quantity - 1 }),
+                        keyed('PATCH', `/cart/items/${l.dish_id}`, { quantity: l.quantity - 1 }),
                       )
                     }
                   />
@@ -114,7 +114,7 @@ export function CartPanel({
                     disabled={busy !== null || l.quantity >= 20}
                     onClick={() =>
                       void mutate(l.dish_id, () =>
-                        api('PATCH', `/cart/items/${l.dish_id}`, { quantity: l.quantity + 1 }),
+                        keyed('PATCH', `/cart/items/${l.dish_id}`, { quantity: l.quantity + 1 }),
                       )
                     }
                   />
@@ -123,7 +123,7 @@ export function CartPanel({
                     label={`Remove ${l.name}`}
                     disabled={busy !== null}
                     onClick={() =>
-                      void mutate(l.dish_id, () => api('DELETE', `/cart/items/${l.dish_id}`))
+                      void mutate(l.dish_id, () => keyed('DELETE', `/cart/items/${l.dish_id}`))
                     }
                   />
                 </div>

@@ -2,6 +2,9 @@ import { and, desc, eq, gt, isNull, lt, or } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { authTokens, users } from '../db/schema.js';
+import { classifyDbError } from '../db/errors.js';
+import type { WriteFence } from '../db/fence.js';
+import { runFenced } from '../db/fence.js';
 import type { CommerceDeps } from '../commerce/context.js';
 import { withTx } from '../commerce/context.js';
 import { DomainError } from '../commerce/errors.js';
@@ -41,6 +44,8 @@ export interface AuthContext {
   readonly tokenId: string;
   readonly kind: TokenKind;
   readonly expiresAt: Date;
+  /** V2.3: the conversation lease a Genie token is bound to; its writes are fenced by it. */
+  readonly fence?: WriteFence;
 }
 
 const ProfileFields = {
@@ -90,32 +95,70 @@ export class AuthService {
   async authenticate(token: string): Promise<AuthContext | null> {
     if (!BEARER_TOKEN_RE.test(token)) return null;
     const now = this.deps.clock();
-    const [row] = await this.deps.db.orm
-      .select({
-        id: authTokens.id,
-        userId: authTokens.userId,
-        kind: authTokens.kind,
-        expiresAt: authTokens.expiresAt,
-        lastUsedAt: authTokens.lastUsedAt,
-      })
-      .from(authTokens)
-      .innerJoin(users, eq(users.id, authTokens.userId))
-      .where(
-        and(
-          eq(authTokens.tokenHash, sha256(token)),
-          isNull(authTokens.revokedAt),
-          gt(authTokens.expiresAt, now),
-          isNull(users.disabledAt),
-        ),
+    const lookup = () =>
+      this.deps.db.orm
+        .select({
+          id: authTokens.id,
+          userId: authTokens.userId,
+          kind: authTokens.kind,
+          expiresAt: authTokens.expiresAt,
+          lastUsedAt: authTokens.lastUsedAt,
+          leaseConversationId: authTokens.leaseConversationId,
+          leaseToken: authTokens.leaseToken,
+        })
+        .from(authTokens)
+        .innerJoin(users, eq(users.id, authTokens.userId))
+        .where(
+          and(
+            eq(authTokens.tokenHash, sha256(token)),
+            isNull(authTokens.revokedAt),
+            gt(authTokens.expiresAt, now),
+            isNull(users.disabledAt),
+          ),
+        );
+    let rows: Awaited<ReturnType<typeof lookup>>;
+    try {
+      try {
+        rows = await lookup();
+      } catch (error) {
+        // V2.3 (O-01): the first query of a request is the one most likely to meet a connection
+        // that the server has just closed. This read is safe to repeat, once.
+        if (classifyDbError(error) !== 'connection') throw error;
+        rows = await lookup();
+      }
+      const [found] = rows;
+      if (
+        found &&
+        (!found.lastUsedAt || now.getTime() - found.lastUsedAt.getTime() > LAST_USED_GRANULARITY_MS)
+      ) {
+        await this.deps.db.orm
+          .update(authTokens)
+          .set({ lastUsedAt: now })
+          .where(eq(authTokens.id, found.id));
+      }
+    } catch (error) {
+      // Authentication only reads (the last-used time is advisory): when the database cannot be
+      // reached, nothing was changed and the whole request is safe to retry.
+      if (classifyDbError(error) === 'other') throw error;
+      throw new DomainError(
+        'SERVICE_UNAVAILABLE',
+        'The database was briefly unavailable; nothing was changed. Please retry.',
+        { rolled_back: true },
       );
-    if (!row) return null;
-    if (!row.lastUsedAt || now.getTime() - row.lastUsedAt.getTime() > LAST_USED_GRANULARITY_MS) {
-      await this.deps.db.orm
-        .update(authTokens)
-        .set({ lastUsedAt: now })
-        .where(eq(authTokens.id, row.id));
     }
-    return { userId: row.userId, tokenId: row.id, kind: row.kind, expiresAt: row.expiresAt };
+    const [row] = rows;
+    if (!row) return null;
+    const fence =
+      row.leaseConversationId && row.leaseToken
+        ? { conversationId: row.leaseConversationId, leaseToken: row.leaseToken }
+        : undefined;
+    return {
+      userId: row.userId,
+      tokenId: row.id,
+      kind: row.kind,
+      expiresAt: row.expiresAt,
+      ...(fence ? { fence } : {}),
+    };
   }
 
   /**
@@ -211,9 +254,17 @@ export class AuthService {
   }
 
   /** Issues an additional token for the authenticated user (e.g. an MCP token for a client). */
-  async issueToken(userId: string, kind: TokenKind): Promise<IssuedToken> {
+  async issueToken(
+    userId: string,
+    kind: TokenKind,
+    opts: { fence?: WriteFence } = {},
+  ): Promise<IssuedToken> {
+    if (opts.fence && kind !== 'genie') throw new Error('only Genie tokens carry a lease');
     const now = this.deps.clock();
-    return withTx(this.deps.db, (tx) => this.#issue(tx, userId, kind, now));
+    // Not fenced itself: a turn whose lease is already gone gets a token that can do nothing.
+    return runFenced(null, () =>
+      withTx(this.deps.db, (tx) => this.#issue(tx, userId, kind, now, opts.fence)),
+    );
   }
 
   /** Revokes one of the caller's own tokens. Returns false if it is not theirs (or unknown). */
@@ -298,12 +349,22 @@ export class AuthService {
     userId: string,
     kind: TokenKind,
     now: Date,
+    fence?: WriteFence,
   ): Promise<IssuedToken> {
     const token = randomOpaque('tg_');
     const expiresAt = new Date(now.getTime() + TOKEN_TTL_MS[kind]);
     const [row] = await tx
       .insert(authTokens)
-      .values({ userId, kind, tokenHash: sha256(token), createdAt: now, expiresAt })
+      .values({
+        userId,
+        kind,
+        tokenHash: sha256(token),
+        createdAt: now,
+        expiresAt,
+        ...(fence
+          ? { leaseConversationId: fence.conversationId, leaseToken: fence.leaseToken }
+          : {}),
+      })
       .returning({ id: authTokens.id });
     return { token, tokenId: row!.id, kind, expiresAt };
   }

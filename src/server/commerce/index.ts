@@ -1,3 +1,4 @@
+import { IdempotencyService } from './idempotency.js';
 import { AuthService } from '../auth/service.js';
 import type { Database } from '../db/client.js';
 import type { Catalog } from '../domain/catalog.js';
@@ -32,5 +33,6 @@ export function createCommerceServices(input: {
     carts: new CartService(deps),
     checkout: new CheckoutService(deps),
     orders: new OrderService(deps),
+    idempotency: new IdempotencyService(deps),
   };
 }

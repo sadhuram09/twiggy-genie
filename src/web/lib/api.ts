@@ -26,14 +26,18 @@ export async function api<T>(
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
-  opts: { signal?: AbortSignal; quiet401?: boolean } = {},
+  opts: { signal?: AbortSignal; quiet401?: boolean; idempotencyKey?: string } = {},
 ): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/api${path}`, {
       method,
       credentials: 'same-origin',
-      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        ...(opts.idempotencyKey ? { 'idempotency-key': opts.idempotencyKey } : {}),
+      },
       body: method === 'GET' ? null : JSON.stringify(body ?? {}),
       signal: opts.signal ?? null,
     });
@@ -67,9 +71,51 @@ export async function api<T>(
   return json as T;
 }
 
+/** A fresh Idempotency-Key: one per user action, reused only to retry that same action. */
+export function idempotencyKey(): string {
+  return crypto.randomUUID();
+}
+
+/**
+ * Errors after which the outcome of a keyed request is not known to the browser, so a retry
+ * with the same key is the way to find out: the server answers it from its record (or runs it
+ * once if the first attempt never arrived). Never retried without the key.
+ */
+export const RESEND_WITH_KEY = new Set([
+  'NETWORK',
+  'STREAM_INTERRUPTED',
+  'HTTP_502',
+  'HTTP_504',
+  'OUTCOME_UNKNOWN',
+  'IDEMPOTENCY_IN_PROGRESS',
+]);
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * V2.3 (K-03): a state-changing request with an Idempotency-Key and one automatic retry under
+ * the same key, so a lost response never applies a change twice. Any other error is returned
+ * as it is.
+ */
+export async function mutate<T>(
+  method: 'POST' | 'PATCH' | 'DELETE',
+  path: string,
+  body?: unknown,
+): Promise<T> {
+  const key = idempotencyKey();
+  try {
+    return await api<T>(method, path, body, { idempotencyKey: key });
+  } catch (error) {
+    if (!(error instanceof ApiError) || !RESEND_WITH_KEY.has(error.code)) throw error;
+    await pause(error.code === 'IDEMPOTENCY_IN_PROGRESS' ? 1_500 : 700);
+    return api<T>(method, path, body, { idempotencyKey: key });
+  }
+}
+
 /**
  * POST a Genie message and yield its typed events as they stream (SSE over fetch, so the
- * request can carry a JSON body and be aborted by the Stop button).
+ * request can carry a JSON body and be aborted by the Stop button). With an Idempotency-Key a
+ * retry of the same message is answered from the server's record instead of running again.
  */
 export async function* streamMessage(
   conversationId: string,
@@ -77,13 +123,18 @@ export async function* streamMessage(
   signal: AbortSignal,
   /** 'voice' when any of the text was dictated: the server then never treats it as approval. */
   input: 'text' | 'voice' = 'text',
+  key?: string,
 ): AsyncGenerator<GenieEvent> {
   let res: Response;
   try {
     res = await fetch(`/api/genie/conversations/${conversationId}/messages`, {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+      headers: {
+        'content-type': 'application/json',
+        accept: 'text/event-stream',
+        ...(key ? { 'idempotency-key': key } : {}),
+      },
       body: JSON.stringify({ message, input }),
       signal,
     });

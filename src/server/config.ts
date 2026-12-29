@@ -102,6 +102,24 @@ const EnvSchema = z
     GENIE_VAULT: z.enum(['durable', 'memory']).optional(),
     GENIE_VAULT_KEYS: z.string().max(4_096).optional(),
     GENIE_VAULT_ACTIVE_KEY_ID: z.string().max(64).optional(),
+    /** V2.3 (K-04): the renewable conversation lease (renewed every third of it). */
+    GENIE_LEASE_MS: z.coerce.number().int().min(3_000).max(300_000).default(30_000),
+    /**
+     * V2.3 database safety: server-side limits on every pooled connection (0 disables one) and
+     * the longest a transaction waits for a connection. See docs/v2/V2_3_DISTRIBUTED_STATE.md.
+     */
+    DB_POOL_MAX: z.coerce.number().int().min(2).max(100).default(10),
+    DB_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(0).max(600_000).default(15_000),
+    DB_LOCK_TIMEOUT_MS: z.coerce.number().int().min(0).max(600_000).default(5_000),
+    DB_IDLE_TX_TIMEOUT_MS: z.coerce.number().int().min(0).max(600_000).default(30_000),
+    DB_ACQUIRE_TIMEOUT_MS: z.coerce.number().int().min(0).max(600_000).default(10_000),
+    /**
+     * V2.3 shared rate limits: 'postgres' counts across every instance (default); 'memory' is
+     * the V1 per-instance behaviour, kept only as a rollback.
+     */
+    RATE_LIMIT_STORE: z.enum(['postgres', 'memory']).default('postgres'),
+    /** Instances serving traffic; the local per-request API budget is divided by it. */
+    RATE_LIMIT_INSTANCES: z.coerce.number().int().min(1).max(64).default(1),
   })
   .transform((env) => ({
     ...env,

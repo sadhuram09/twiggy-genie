@@ -1,3 +1,4 @@
+import { runFenced } from '../db/fence.js';
 import type { AuthInfo, CallToolResult, McpHttpHandler } from '@modelcontextprotocol/server';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 
@@ -87,7 +88,10 @@ export function createMcpEndpoint(deps: McpServices): McpHttpHandler {
         let orderId: string | null = null;
         try {
           if (ctx.mcpReq.signal.aborted) throw new Error('aborted before start');
-          const out = await tool.run(deps.api, caller, args as never);
+          // V2.3: a lease-bound Genie caller's transactions are fenced by its lease.
+          const out = await runFenced(caller.fence, () =>
+            tool.run(deps.api, caller, args as never),
+          );
           ok = true;
           orderId = extractOrderId(out);
           return {

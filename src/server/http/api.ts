@@ -8,14 +8,17 @@ import { z } from 'zod';
 
 import type { ClientIpOptions } from './client-ip.js';
 import { pickClientIp } from './client-ip.js';
-import type { RateLimiter, RateLimits } from '../auth/rate-limit.js';
+import type { Limiter, RateLimits } from '../auth/rate-limit.js';
 import type { AuthContext, AuthService } from '../auth/service.js';
 import { EvalTokenSchema, LoginSchema, RegisterSchema } from '../auth/service.js';
 import type { CartService } from '../commerce/cart.js';
 import { CartMutationSchema, SpendingLimitSchema } from '../commerce/cart.js';
 import type { CheckoutService } from '../commerce/checkout.js';
 import { PlaceInputSchema, PreviewInputSchema } from '../commerce/checkout.js';
+import type { Tx } from '../commerce/context.js';
 import { DomainError } from '../commerce/errors.js';
+import type { IdempotencyService } from '../commerce/idempotency.js';
+import { parseIdempotencyKey, requestDigest } from '../commerce/idempotency.js';
 import { DishId, Quantity, RestaurantId } from '../commerce/inputs.js';
 import type { MenuService } from '../commerce/menu.js';
 import type { SuggestionService } from '../commerce/suggestions.js';
@@ -24,11 +27,12 @@ import { CancelInputSchema } from '../commerce/orders.js';
 import type { ProfileService } from '../commerce/profile.js';
 import { AddressInputSchema, ProfilePatchSchema } from '../commerce/profile.js';
 import { SearchInputSchema } from '../domain/search.js';
-import type { GenieAgent } from '../genie/agent.js';
+import type { GenieAgent, GenieIdempotency } from '../genie/agent.js';
+import { storedEvents } from '../genie/agent.js';
 import type { ConversationStore } from '../genie/store.js';
 import type { GenieEvent } from '../../shared/genie-events.js';
 import { streamSSE } from 'hono/streaming';
-import { errorBody } from './errors.js';
+import { errorBody, HttpError } from './errors.js';
 
 /**
  * Commerce REST API (/api/*). Thin adapters over the shared domain services: each route
@@ -44,6 +48,8 @@ export interface ApiServices {
   carts: CartService;
   checkout: CheckoutService;
   orders: OrderService;
+  /** V2.3 Idempotency-Key records (cart mutations and Genie turns). */
+  idempotency: IdempotencyService;
   /** Genie (M4); absent when the server runs without it. */
   genie?: { agent: GenieAgent; store: ConversationStore; status: GenieStatus };
 }
@@ -90,8 +96,22 @@ function clientIp(c: Context, opts: ClientIpOptions): string {
   return pickClientIp((n) => c.req.header(n), socket, opts);
 }
 
-function limit(c: Context, limiter: RateLimiter, key: string): void {
-  const r = limiter.hit(key);
+/**
+ * Applies a limiter. V2.3: a shared limiter that cannot reach the database fails CLOSED (503,
+ * retryable): an expensive or sensitive operation never becomes unlimited during an outage.
+ */
+export async function limit(c: Context, limiter: Limiter, key: string): Promise<void> {
+  let r;
+  try {
+    r = await limiter.hit(key);
+  } catch {
+    c.header('Retry-After', '5');
+    throw new DomainError(
+      'SERVICE_UNAVAILABLE',
+      'This request cannot be accepted right now. Please retry shortly.',
+      { limiter: 'unavailable' },
+    );
+  }
   if (!r.ok) {
     c.header('Retry-After', String(r.retryAfterSeconds));
     throw new DomainError('RATE_LIMITED', 'Too many requests. Try again shortly.', {
@@ -213,11 +233,50 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
         token ? 'Invalid or expired credentials' : 'Authentication required',
       );
     }
-    limit(c, limits.apiPerUser, ctx.userId);
+    await limit(c, limits.apiPerUser, ctx.userId);
     c.set('auth', ctx);
     c.set('authVia', via);
     await next();
   });
+
+  /**
+   * V2.3 (K-03): a cart mutation with an Idempotency-Key is applied at most once. The key is
+   * claimed and the change made in one transaction, and a retry (even concurrent) receives the
+   * first response with `Idempotent-Replayed: true`. Without the header: V1 behaviour.
+   */
+  const idempotentMutation = async (
+    c: Context<Env>,
+    body: unknown,
+    run: (tx: Tx | undefined) => Promise<unknown>,
+  ) => {
+    const keyHash = parseIdempotencyKey(c.req.header('idempotency-key'));
+    if (!keyHash) return c.json(await run(undefined));
+    try {
+      const r = await services.idempotency.run(
+        {
+          userId: uid(c),
+          scope: 'cart.mutation',
+          keyHash,
+          requestHash: requestDigest({ method: c.req.method, path: c.req.path, body }),
+        },
+        async (tx) => ({ status: 200, body: await run(tx) }),
+      );
+      if (r.replayed) c.header('Idempotent-Replayed', 'true');
+      return c.json(r.body as Record<string, unknown>, r.status as 200);
+    } catch (error) {
+      if (error instanceof DomainError && error.reason === 'OUTCOME_UNKNOWN') {
+        // With a key the retry is safe: it replays the change if it committed, else applies it.
+        throw new HttpError(
+          503,
+          'OUTCOME_UNKNOWN',
+          'The connection was lost while saving. Retry with the same Idempotency-Key: the change is applied at most once.',
+          undefined,
+          true,
+        );
+      }
+      throw error;
+    }
+  };
 
   /** Profile, address, spending-limit and token management need the user's own session. */
   const requireSession = (c: Context<Env>): AuthContext => {
@@ -241,9 +300,9 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
   /** Official evaluation contract: {diet, allergens, city, budget} → {token}. */
   api.post('/eval/token', async (c) => {
     const ip = clientIp(c, ipOpts);
-    limit(c, limits.evalTokenPerIp, ip);
-    limit(c, limits.evalTokenGlobal, 'global');
-    limit(c, limits.accountsGlobalPerDay, 'global');
+    await limit(c, limits.evalTokenPerIp, ip);
+    await limit(c, limits.evalTokenGlobal, 'global');
+    await limit(c, limits.accountsGlobalPerDay, 'global');
     const input = parse(EvalTokenSchema, await readJson(c, { lenientType: true }));
     const issued = await services.auth.createEvaluationUser(input);
     return c.json({ token: issued.token }, 201);
@@ -251,8 +310,8 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
 
   api.post('/auth/register', async (c) => {
     assertSameOrigin(c);
-    limit(c, limits.registerPerIp, clientIp(c, ipOpts));
-    limit(c, limits.accountsGlobalPerDay, 'global');
+    await limit(c, limits.registerPerIp, clientIp(c, ipOpts));
+    await limit(c, limits.accountsGlobalPerDay, 'global');
     const input = parse(RegisterSchema, await readJson(c));
     const issued = await services.auth.register(input);
     setSession(c, issued.token, issued.expiresAt);
@@ -267,9 +326,9 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
 
   api.post('/auth/login', async (c) => {
     assertSameOrigin(c);
-    limit(c, limits.loginPerIp, clientIp(c, ipOpts));
+    await limit(c, limits.loginPerIp, clientIp(c, ipOpts));
     const input = parse(LoginSchema, await readJson(c));
-    limit(c, limits.loginPerEmail, input.email);
+    await limit(c, limits.loginPerEmail, input.email);
     const issued = await services.auth.login(input);
     setSession(c, issued.token, issued.expiresAt);
     return c.json({ user: await services.auth.getUser(issued.userId) });
@@ -319,7 +378,7 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
   /** Creates an MCP bearer token for connecting an external client; shown once. */
   api.post('/auth/tokens', async (c) => {
     const ctx = requireSession(c);
-    limit(c, limits.tokenCreatePerUser, ctx.userId);
+    await limit(c, limits.tokenCreatePerUser, ctx.userId);
     parse(
       z.object({ kind: z.literal('mcp').default('mcp') }).strict(),
       await readJson(c, { optional: true }),
@@ -413,35 +472,33 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
   /** add_to_cart contract: add / set / replace (plus subtract for the web UI). */
   api.post('/cart/items', async (c) => {
     const input = parse(CartMutationSchema, await readJson(c));
-    return c.json(await services.carts.mutate(uid(c), input));
+    return idempotentMutation(c, input, (tx) =>
+      services.carts.mutate(uid(c), input, tx ? { tx } : {}),
+    );
   });
 
   api.patch('/cart/items/:dishId', async (c) => {
     const dishId = parse(DishId, c.req.param('dishId'));
     const { quantity } = parse(z.object({ quantity: Quantity }).strict(), await readJson(c));
-    return c.json(
-      await services.carts.mutate(uid(c), {
-        dish_id: dishId,
-        quantity,
-        mode: 'set',
-        replace_cart: false,
-      }),
+    const input = { dish_id: dishId, quantity, mode: 'set' as const, replace_cart: false };
+    return idempotentMutation(c, input, (tx) =>
+      services.carts.mutate(uid(c), input, tx ? { tx } : {}),
     );
   });
 
   api.delete('/cart/items/:dishId', async (c) => {
     const dishId = parse(DishId, c.req.param('dishId'));
-    return c.json(
-      await services.carts.mutate(uid(c), {
-        dish_id: dishId,
-        quantity: 0,
-        mode: 'set',
-        replace_cart: false,
-      }),
+    const input = { dish_id: dishId, quantity: 0, mode: 'set' as const, replace_cart: false };
+    return idempotentMutation(c, input, (tx) =>
+      services.carts.mutate(uid(c), input, tx ? { tx } : {}),
     );
   });
 
-  api.delete('/cart', async (c) => c.json({ cart: await services.carts.clear(uid(c)) }));
+  api.delete('/cart', async (c) =>
+    idempotentMutation(c, {}, async (tx) => ({
+      cart: await services.carts.clear(uid(c), tx ? { tx } : {}),
+    })),
+  );
 
   api.put('/cart/spending-limit', async (c) => {
     const ctx = requireSession(c);
@@ -567,14 +624,60 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
     });
   });
 
+  /**
+   * V2.3 (K-02): an Idempotency-Key on a Genie request makes a retry safe. Checked here first so
+   * common cases get a proper HTTP status; the agent re-checks authoritatively under the
+   * conversation lease. A completed (or interrupted) request is answered from its record, never
+   * run again; one still running gets 409 IDEMPOTENCY_IN_PROGRESS.
+   */
+  const genieKey = async (
+    c: Context<Env>,
+    scope: 'genie.message' | 'genie.action' | 'genie.preview',
+    parts: Record<string, unknown>,
+  ): Promise<{ idem: GenieIdempotency | undefined; stored: GenieEvent[] | null }> => {
+    const keyHash = parseIdempotencyKey(c.req.header('idempotency-key'));
+    if (!keyHash) return { idem: undefined, stored: null };
+    const idem = { scope, keyHash, requestHash: requestDigest({ scope, ...parts }) };
+    const row = await services.idempotency.find({ userId: uid(c), scope, keyHash });
+    if (!row) return { idem, stored: null };
+    if (!row.requestHash.equals(idem.requestHash)) {
+      throw new DomainError(
+        'IDEMPOTENCY_KEY_REUSED',
+        'This Idempotency-Key was already used for a different request. Use a new key for a new request.',
+      );
+    }
+    if (row.status !== 'in_progress' && row.response) {
+      c.header('Idempotent-Replayed', 'true');
+      return { idem, stored: storedEvents(row.response) };
+    }
+    if (await services.idempotency.turnAlive(row)) {
+      c.header('Retry-After', '2');
+      throw new DomainError(
+        'IDEMPOTENCY_IN_PROGRESS',
+        'Genie is still working on this request. Retry shortly to get its reply.',
+      );
+    }
+    return { idem, stored: null }; // interrupted: the agent records and reports it
+  };
+
   api.post('/genie/conversations/:id/messages', async (c) => {
     const g = requireGenie(c);
     const { message, input } = parse(GenieMessageSchema, await readJson(c));
     const userId = uid(c);
-    limit(c, limits.genieTurnsPerUser, userId);
     const id = c.req.param('id');
     await g.store.get(userId, id); // 404 before the stream starts
+    const { idem, stored } = await genieKey(c, 'genie.message', {
+      conversation_id: id,
+      message: message.trim(),
+      input: input ?? 'text',
+    });
+    // A replay is not a new turn: it does not count against the turn limit.
+    if (!stored) await limit(c, limits.genieTurnsPerUser, userId);
     return streamSSE(c, async (stream) => {
+      if (stored) {
+        for (const e of stored) await stream.writeSSE({ event: e.type, data: JSON.stringify(e) });
+        return;
+      }
       const ac = new AbortController();
       stream.onAbort(() => ac.abort());
       // Writes are chained so events keep their order and the stream ends after the last one.
@@ -585,7 +688,7 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
           .catch(() => undefined);
       };
       try {
-        await g.agent.sendMessage(userId, id, message, send, ac.signal, input ?? 'text');
+        await g.agent.sendMessage(userId, id, message, send, ac.signal, input ?? 'text', idem);
       } catch (error) {
         const code = error instanceof DomainError ? error.reason : 'INTERNAL_ERROR';
         const msg = error instanceof DomainError ? error.message : 'Genie hit an unexpected error';
@@ -600,23 +703,38 @@ export function createApiRoutes(services: ApiServices, opts: ApiOptions): Hono<E
     const g = requireGenie(c);
     await readJson(c, { optional: true });
     const userId = uid(c);
-    limit(c, limits.genieTurnsPerUser, userId);
+    const id = c.req.param('id');
+    const { idem, stored } = await genieKey(c, 'genie.preview', { conversation_id: id });
+    if (stored) return c.json({ events: stored, replayed: true });
+    await limit(c, limits.genieTurnsPerUser, userId);
     const events: GenieEvent[] = [];
-    await g.agent.requestPreview(userId, c.req.param('id'), (e) => events.push(e));
-    return c.json({ events });
+    await g.agent.requestPreview(userId, id, (e) => events.push(e), idem);
+    return c.json({ events, ...(replayedRun(events) ? { replayed: true } : {}) });
   });
 
   api.post('/genie/conversations/:id/actions/:actionId', async (c) => {
     const g = requireGenie(c);
     const { decision } = parse(GenieDecisionSchema, await readJson(c));
     const userId = uid(c);
-    limit(c, limits.genieTurnsPerUser, userId);
+    const id = c.req.param('id');
+    const actionId = c.req.param('actionId');
+    const { idem, stored } = await genieKey(c, 'genie.action', {
+      conversation_id: id,
+      action_id: actionId,
+      decision,
+    });
+    if (stored) return c.json({ events: stored, replayed: true });
+    await limit(c, limits.genieTurnsPerUser, userId);
     const events: GenieEvent[] = [];
-    await g.agent.resolveAction(userId, c.req.param('id'), c.req.param('actionId'), decision, (e) =>
-      events.push(e),
-    );
-    return c.json({ events });
+    await g.agent.resolveAction(userId, id, actionId, decision, (e) => events.push(e), idem);
+    return c.json({ events, ...(replayedRun(events) ? { replayed: true } : {}) });
   });
 
   return api;
+}
+
+/** True when the agent answered from an idempotency record (it marks `turn-start` replayed). */
+function replayedRun(events: readonly GenieEvent[]): boolean {
+  const first = events[0];
+  return first?.type === 'turn-start' && first.replayed === true;
 }

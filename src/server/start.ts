@@ -3,7 +3,7 @@ import { serve } from '@hono/node-server';
 import { createApp } from './app.js';
 import { CatalogService } from './catalog/service.js';
 import { setHashConcurrency } from './auth/passwords.js';
-import { defaultRateLimits } from './auth/rate-limit.js';
+import { defaultRateLimits, purgeRateLimitBuckets } from './auth/rate-limit.js';
 import { createCommerceServices } from './commerce/index.js';
 import { ConfigError, loadConfig } from './config.js';
 import { createDatabase } from './db/client.js';
@@ -50,7 +50,17 @@ export function startServer(opts: StartOptions = {}): void {
 
   const logger = createLogger(config.LOG_LEVEL).child({ service: 'twiggy-genie' });
   setHashConcurrency(config.AUTH_HASH_CONCURRENCY);
-  const db = config.DATABASE_URL ? createDatabase(config.DATABASE_URL) : null;
+  const db = config.DATABASE_URL
+    ? createDatabase(config.DATABASE_URL, {
+        max: config.DB_POOL_MAX,
+        timeouts: {
+          statementTimeoutMs: config.DB_STATEMENT_TIMEOUT_MS,
+          lockTimeoutMs: config.DB_LOCK_TIMEOUT_MS,
+          idleInTransactionTimeoutMs: config.DB_IDLE_TX_TIMEOUT_MS,
+          acquireTimeoutMs: config.DB_ACQUIRE_TIMEOUT_MS,
+        },
+      })
+    : null;
   if (!db) logger.warn('DATABASE_URL is not set; /readyz will report not_ready');
 
   // Catalogue cache: loaded in the background; /readyz stays 503 until it is ready. While not
@@ -119,11 +129,27 @@ export function startServer(opts: StartOptions = {}): void {
   purgeTimer.unref();
 
   const publicUrl = config.PUBLIC_URL ? new URL(config.PUBLIC_URL) : null;
-  const limits = defaultRateLimits(
-    config.GENIE_TURNS_PER_HOUR,
-    opts.registerPerIpPerHour,
-    config.ACCOUNTS_PER_DAY,
-  );
+  const sharedLimits = db && config.RATE_LIMIT_STORE === 'postgres';
+  if (!sharedLimits) {
+    logger.warn('rate limits are per instance (RATE_LIMIT_STORE=memory or no database)');
+  }
+  const limits = defaultRateLimits({
+    genieTurnsPerHour: config.GENIE_TURNS_PER_HOUR,
+    ...(opts.registerPerIpPerHour !== undefined
+      ? { registerPerIpPerHour: opts.registerPerIpPerHour }
+      : {}),
+    accountsPerDay: config.ACCOUNTS_PER_DAY,
+    shared: sharedLimits && db ? { db } : null,
+    apiInstances: config.RATE_LIMIT_INSTANCES,
+  });
+  // V2.3 housekeeping: expired rate-limit windows (every 5 minutes, batched).
+  const bucketTimer = setInterval(() => {
+    if (!db || !sharedLimits) return;
+    purgeRateLimitBuckets(db).catch((error: unknown) =>
+      logger.warn('rate-limit purge failed', { error: describeDbError(error) }),
+    );
+  }, 300_000);
+  bucketTimer.unref();
   const mcpHandler = services && db ? createMcpEndpoint({ api: services, db, logger }) : null;
 
   // Genie (M4): talks to this server's own /mcp over HTTP like any other MCP client.
@@ -158,8 +184,8 @@ export function startServer(opts: StartOptions = {}): void {
               outcome: (userId, ref, o) => services.checkout.confirmationOutcome(userId, ref, o),
             },
             mcpUrl: config.GENIE_MCP_URL ?? `http://127.0.0.1:${config.PORT}/mcp`,
-            issueToken: async (userId) => {
-              const t = await services.auth.issueToken(userId, 'genie');
+            issueToken: async (userId, fence) => {
+              const t = await services.auth.issueToken(userId, 'genie', fence ? { fence } : {});
               return { token: t.token, tokenId: t.tokenId };
             },
             revokeToken: async (userId, tokenId) => {
@@ -172,6 +198,9 @@ export function startServer(opts: StartOptions = {}): void {
               maxOutputTokens: config.GENIE_MAX_OUTPUT_TOKENS,
               turnTimeoutMs: config.GENIE_TURN_TIMEOUT_MS,
               maxConcurrentTurns: config.GENIE_MAX_CONCURRENT_TURNS,
+              leaseMs: config.GENIE_LEASE_MS,
+              // The model's time limit plus the trusted calls around it (V1 lease length).
+              maxTurnMs: config.GENIE_TURN_TIMEOUT_MS + 75_000,
             },
             logger: logger.child({ component: 'genie' }),
             suggest: async (userId) => ({
@@ -222,6 +251,11 @@ export function startServer(opts: StartOptions = {}): void {
       ?.purgeExpired()
       .catch((error: unknown) =>
         logger.warn('genie vault purge failed', { error: describeDbError(error) }),
+      );
+    services?.idempotency
+      .purgeExpired()
+      .catch((error: unknown) =>
+        logger.warn('idempotency purge failed', { error: describeDbError(error) }),
       );
   }, TOKEN_PURGE_MS);
   genieRetention.unref();

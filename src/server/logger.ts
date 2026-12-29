@@ -32,11 +32,28 @@ export function redactString(value: string): string {
   return out;
 }
 
+function withoutParams(message: string): string {
+  const at = message.indexOf('\nparams:');
+  return at < 0 ? message : `${message.slice(0, at)}\nparams: ${REDACTED}`;
+}
+
+function errorCode(value: unknown): string | null {
+  const code = (value as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'string' && /^[A-Z0-9_]{2,40}$/.test(code) ? code : null;
+}
+
 export function redact(value: unknown, depth = 0): unknown {
   if (depth > 8) return '[Truncated]';
   if (typeof value === 'string') return redactString(value);
   if (value instanceof Error) {
-    return { name: value.name, message: redactString(value.message) };
+    // The ORM appends the bound parameters to a failed query's message (token hashes, e-mail
+    // addresses, ...): they never reach the log. The SQLSTATE or driver code is kept.
+    const code = errorCode(value) ?? errorCode((value as { cause?: unknown }).cause);
+    return {
+      name: value.name,
+      message: redactString(withoutParams(value.message)),
+      ...(code ? { code } : {}),
+    };
   }
   if (Array.isArray(value)) return value.map((item) => redact(item, depth + 1));
   if (value !== null && typeof value === 'object') {

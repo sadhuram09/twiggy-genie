@@ -8,6 +8,11 @@ import { initialState } from '../../src/server/genie/state.js';
 import postgres from 'postgres';
 
 import { ScriptedModel } from '../helpers/mock-llm.js';
+import { requestDigest, sha256 } from '../../src/server/commerce/idempotency.js';
+import { runFenced } from '../../src/server/db/fence.js';
+import { DEFAULT_LIMITS } from '../../src/server/genie/agent.js';
+import { GenieMcpSession } from '../../src/server/genie/mcp-client.js';
+import { fenceOf } from '../../src/server/genie/store.js';
 import { testDatabaseUrl } from './db-helpers.js';
 import type { GenieHarness, Harness } from './commerce-harness.js';
 import {
@@ -86,6 +91,14 @@ const said = (events: GenieEvent[]) =>
   of(events, 'text-delta')
     .map((e) => e.text)
     .join('');
+
+async function waitFor(check: () => boolean | Promise<boolean>, ms = 10_000): Promise<void> {
+  const until = Date.now() + ms;
+  while (!(await check())) {
+    if (Date.now() > until) throw new Error('condition not reached');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
 
 async function orders(uid: string) {
   return h.db.sql<{ id: string }[]>`select id from orders where user_id = ${uid}`;
@@ -182,50 +195,231 @@ describe('FI-03 / V2.0 L-01a: lost placement replies followed by a restart (K-01
   });
 });
 
-describe('FI-04 / V2.0 L-05: duplicate Genie messages', () => {
-  it('[known defect K-02] the same message delivered twice with the same Idempotency-Key is executed twice', async () => {
+describe('FI-04 / V2.0 L-05: duplicate Genie messages (K-02, fixed in V2.3)', () => {
+  const KEY = 'b8f0c1c2-6f0e-4a57-9d39-4f1f6a1e0001';
+  async function post(token: string, id: string, message: string, key = KEY) {
+    const res = await fetch(`${base.url}/api/genie/conversations/${id}/messages`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        'idempotency-key': key,
+      },
+      body: JSON.stringify({ message }),
+    });
+    return {
+      status: res.status,
+      text: await res.text(),
+      replayed: res.headers.get('idempotent-replayed'),
+    };
+  }
+  const addOneBowl = () =>
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: BOWL, quantity: 1, mode: 'add' } }] },
+      { text: 'Added one bowl.' },
+    );
+
+  it('the same message delivered twice with the same Idempotency-Key runs once and the retry replays it', async () => {
     const { token } = await user();
     const created = await call(h, 'POST', '/api/genie/conversations', { token });
     const id = created.body.conversation.id as string;
-    const send = async () => {
-      llm.script(
-        { calls: [{ name: 'add_to_cart', args: { dish_id: BOWL, quantity: 1, mode: 'add' } }] },
-        { text: 'Added one bowl.' },
-      );
-      const res = await fetch(`${base.url}/api/genie/conversations/${id}/messages`, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${token}`,
-          'content-type': 'application/json',
-          'idempotency-key': 'b8f0c1c2-6f0e-4a57-9d39-4f1f6a1e0001',
-        },
-        body: JSON.stringify({ message: 'add one bowl' }),
-      });
-      return res.text();
-    };
-    await send(); // the reply is "lost" by the client, which resends the same message
-    await send();
+    addOneBowl();
+    const first = await post(token, id, 'add one bowl'); // the client "loses" this reply
+    const modelCalls = llm.calls.length;
+    addOneBowl(); // would run if the message were executed again
+    const second = await post(token, id, 'add one bowl');
 
-    // V1 ACTUAL (wrong): no server-side deduplication, so the add runs twice. V2.3 EXPECTED:
-    // the second request replays the first outcome (quantity stays [1]) and the model is
-    // called only for the first one.
+    expect(await cartQuantity(token)).toEqual([1]);
+    expect(llm.calls.length).toBe(modelCalls); // no second model turn
+    expect(second.status).toBe(200);
+    expect(second.replayed).toBe('true');
+    expect(second.text).toContain('Added one bowl.');
+    expect(second.text).toContain('"replayed":true');
+    expect(first.text).not.toContain('"replayed":true');
+    const history = await call(h, 'GET', `/api/genie/conversations/${id}`, { token });
+    expect(history.body.messages.filter((m: { role: string }) => m.role === 'user')).toHaveLength(
+      1,
+    );
+  });
+
+  it('two concurrent deliveries of one message: one model turn, one add, the other is told it is in progress', async () => {
+    const { token } = await user();
+    const id = (await call(h, 'POST', '/api/genie/conversations', { token })).body.conversation
+      .id as string;
+    let open!: () => void;
+    const gate = new Promise<void>((r) => (open = r));
+    llm.script(
+      { calls: [{ name: 'add_to_cart', args: { dish_id: BOWL, quantity: 1, mode: 'add' } }] },
+      { gate, then: { text: 'Added one bowl.' } },
+    );
+    addOneBowl();
+    const first = post(token, id, 'add one bowl');
+    await waitFor(async () => (await cartQuantity(token)).length === 1);
+    const dup = await post(token, id, 'add one bowl');
+    open();
+    await first;
+    expect(dup.status).toBe(409);
+    expect(JSON.parse(dup.text).error.code).toBe('IDEMPOTENCY_IN_PROGRESS');
+    expect(await cartQuantity(token)).toEqual([1]);
+    const after = await post(token, id, 'add one bowl');
+    expect(after.replayed).toBe('true');
+    expect(await cartQuantity(token)).toEqual([1]);
+  });
+
+  it('the same key with a different message is rejected (422), and nothing runs', async () => {
+    const { token } = await user();
+    const id = (await call(h, 'POST', '/api/genie/conversations', { token })).body.conversation
+      .id as string;
+    addOneBowl();
+    await post(token, id, 'add one bowl');
+    const calls = llm.calls.length;
+    const other = await post(token, id, 'add two bowls');
+    expect(other.status).toBe(422);
+    expect(JSON.parse(other.text).error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+    expect(llm.calls.length).toBe(calls);
+    expect(await cartQuantity(token)).toEqual([1]);
+  });
+
+  it('a turn that died mid-way (crash) is never re-run: the retry is told it was interrupted', async () => {
+    const { token, uid } = await user();
+    const id = (await call(h, 'POST', '/api/genie/conversations', { token })).body.conversation
+      .id as string;
+    // The process claims the key, adds the bowl, then dies before finishing the turn.
+    const crashed = await g.store.lock(uid, id, 30_000);
+    const claim = {
+      userId: uid,
+      scope: 'genie.message' as const,
+      keyHash: sha256(KEY),
+      requestHash: requestDigest({
+        scope: 'genie.message',
+        conversation_id: id,
+        message: 'add one bowl',
+        input: 'text',
+      }),
+    };
+    await g.store.startTurn(crashed, 'add one bowl', claim);
+    await call(h, 'POST', '/api/cart/items', {
+      token,
+      body: { dish_id: BOWL, quantity: 1, mode: 'add' },
+    });
+    // Its lease expires; the client retries the same request.
+    h.clock.advance(31_000);
+    addOneBowl();
+    const calls = llm.calls.length;
+    const retry = await post(token, id, 'add one bowl');
+    expect(retry.status).toBe(200);
+    expect(retry.text).toContain('REQUEST_INTERRUPTED');
+    expect(llm.calls.length).toBe(calls); // not run again
+    expect(await cartQuantity(token)).toEqual([1]);
+    // The dead turn cannot finish later either.
+    await expect(g.store.saveState(crashed, initialState())).rejects.toMatchObject({
+      reason: 'CONVERSATION_LEASE_LOST',
+    });
+    const again = await post(token, id, 'add one bowl');
+    expect(again.text).toContain('REQUEST_INTERRUPTED');
+    llm.clear();
+  });
+
+  it('without the header, V1 behaviour is unchanged (each delivery is a new message)', async () => {
+    const { token } = await user();
+    const id = (await call(h, 'POST', '/api/genie/conversations', { token })).body.conversation
+      .id as string;
+    for (let i = 0; i < 2; i++) {
+      addOneBowl();
+      await fetch(`${base.url}/api/genie/conversations/${id}/messages`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'add one bowl' }),
+      }).then((r) => r.text());
+    }
     expect(await cartQuantity(token)).toEqual([2]);
   });
 });
 
-describe('FI-05: duplicate cart mutations over REST', () => {
-  it('[known defect K-03] a retried "add" with the same Idempotency-Key is applied twice', async () => {
+describe('FI-05: duplicate cart mutations over REST (K-03, fixed in V2.3)', () => {
+  const add = (token: string, key: string, quantity = 1) =>
+    call(h, 'POST', '/api/cart/items', {
+      token,
+      headers: { 'idempotency-key': key },
+      body: { dish_id: BOWL, quantity, mode: 'add' },
+    });
+
+  it('a retried "add" with the same Idempotency-Key is applied once and replays the first reply', async () => {
     const { token } = await user();
-    const add = () =>
-      call(h, 'POST', '/api/cart/items', {
-        token,
-        headers: { 'idempotency-key': 'b8f0c1c2-6f0e-4a57-9d39-4f1f6a1e0002' },
-        body: { dish_id: BOWL, quantity: 1, mode: 'add' },
-      });
-    expect((await add()).status).toBeLessThan(300);
-    expect((await add()).status).toBeLessThan(300);
-    // V1 ACTUAL (wrong for a retry): [2]. V2.3 EXPECTED: [1], and the second reply is the first one replayed.
+    const first = await add(token, 'b8f0c1c2-6f0e-4a57-9d39-4f1f6a1e0002');
+    const second = await add(token, 'b8f0c1c2-6f0e-4a57-9d39-4f1f6a1e0002');
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(second.headers.get('idempotent-replayed')).toBe('true');
+    expect(second.body).toEqual(first.body);
+    expect(await cartQuantity(token)).toEqual([1]);
+  });
+
+  it('50 concurrent deliveries of one keyed "add" increment the cart exactly once', async () => {
+    const { token } = await user();
+    const results = await Promise.all(
+      Array.from({ length: 50 }, () => add(token, 'concurrent-add-0001')),
+    );
+    expect(results.every((r) => r.status === 200)).toBe(true);
+    expect(results.filter((r) => r.headers.get('idempotent-replayed') !== 'true')).toHaveLength(1);
+    expect(await cartQuantity(token)).toEqual([1]);
+  });
+
+  it('the same key with a different body is rejected (422) and changes nothing', async () => {
+    const { token } = await user();
+    await add(token, 'payload-conflict-01');
+    const other = await add(token, 'payload-conflict-01', 2);
+    expect(other.status).toBe(422);
+    expect(other.body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+    expect(await cartQuantity(token)).toEqual([1]);
+  });
+
+  it('different keys are different requests, and keys are per user', async () => {
+    const a = await user();
+    const b = await user();
+    await add(a.token, 'per-user-key-0001');
+    await add(a.token, 'per-user-key-0002');
+    const forB = await add(b.token, 'per-user-key-0001'); // same key, another user
+    expect(forB.headers.get('idempotent-replayed')).toBeNull();
+    expect(await cartQuantity(a.token)).toEqual([2]);
+    expect(await cartQuantity(b.token)).toEqual([1]);
+  });
+
+  it('a mutation the server rejects records nothing, so a corrected request with that key still applies', async () => {
+    const { token } = await user();
+    await add(token, 'rejected-first-0001', 15);
+    const over = await add(token, 'rejected-then-fixed', 10); // 25 > 20 per dish: CART_LIMIT
+    expect(over.status).toBe(422);
+    expect(over.body.error.code).toBe('CART_LIMIT');
+    expect(await cartQuantity(token)).toEqual([15]);
+    const fixed = await add(token, 'rejected-then-fixed', 5);
+    expect(fixed.status).toBe(200);
+    expect(await cartQuantity(token)).toEqual([20]);
+  });
+
+  it('expired records are purged; the purge never removes live records', async () => {
+    const { token, uid } = await user();
+    await add(token, 'expiring-key-0001');
+    h.clock.advance(23 * 3_600_000);
+    await h.services.idempotency.purgeExpired();
+    const live = await h.db.sql<{ n: number }[]>`
+      select count(*)::int as n from idempotency_keys where user_id = ${uid}`;
+    expect(live[0]?.n).toBe(1);
+    h.clock.advance(2 * 3_600_000);
+    expect(await h.services.idempotency.purgeExpired()).toBeGreaterThanOrEqual(1);
+    const gone = await h.db.sql<{ n: number }[]>`
+      select count(*)::int as n from idempotency_keys where user_id = ${uid}`;
+    expect(gone[0]?.n).toBe(0);
+    // After expiry the key is a new request again.
+    await add(token, 'expiring-key-0001');
     expect(await cartQuantity(token)).toEqual([2]);
+  });
+
+  it('a malformed key is a validation error', async () => {
+    const { token } = await user();
+    const r = await add(token, 'short');
+    expect(r.status).toBe(400);
+    expect(await cartQuantity(token)).toEqual([]);
   });
 
   it('a retried "set" is already idempotent', async () => {
@@ -360,22 +554,27 @@ describe('FI-07: database connection interruption', () => {
   });
 });
 
-describe('FI-10: an expired lease and overlapping turns', () => {
-  it('[known defect K-04] a turn whose lease expired can still commit state over the current holder', async () => {
+describe('FI-10: an expired lease and overlapping turns (K-04, fixed in V2.3)', () => {
+  it('a turn whose lease expired and was taken over cannot commit; the current holder can', async () => {
     const { uid, conv } = await user();
     const a = await g.store.lock(uid, conv, 1_000);
     h.clock.advance(2_000); // turn A outlives its lease
-    const b = await g.store.lock(uid, conv, 60_000); // turn B legitimately takes the lock
-    const stale = initialState();
-
-    // V1 ACTUAL (wrong): A's commit is checked only against state_version, so it succeeds and
-    // B, the current lease holder, is the one rejected. V2.3 EXPECTED: A's commit is rejected
-    // (lease token/epoch fencing) and B's succeeds.
-    await expect(g.store.saveState(a, stale)).resolves.toBeUndefined();
-    await expect(g.store.saveState(b, stale)).rejects.toMatchObject({
+    const b = await g.store.lock(uid, conv, 60_000); // turn B legitimately takes the lease
+    expect(b.lease.epoch).toBeGreaterThan(a.lease.epoch);
+    await expect(g.store.saveState(a, initialState())).rejects.toMatchObject({
+      reason: 'CONVERSATION_LEASE_LOST',
+    });
+    await expect(g.store.appendUser(a, 'late')).rejects.toMatchObject({
+      reason: 'CONVERSATION_LEASE_LOST',
+    });
+    await expect(g.store.saveState(b, initialState())).resolves.toBeUndefined();
+    await g.store.release(a); // A's late release must not free B's lease
+    await expect(g.store.lock(uid, conv, 60_000)).rejects.toMatchObject({
       reason: 'CONVERSATION_BUSY',
     });
-    await g.store.release(uid, conv, b.leaseUntil);
+    expect(await g.store.renew(a, 60_000)).toBe(false);
+    expect(await g.store.renew(b, 60_000)).toBe(true);
+    await g.store.release(b);
   });
 
   it('overlapping turns never both commit: at most one of two concurrent commits wins', async () => {
@@ -388,6 +587,100 @@ describe('FI-10: an expired lease and overlapping turns', () => {
       g.store.saveState(b, initialState()),
     ]);
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-    await g.store.release(uid, conv, b.leaseUntil);
+    expect(results[1]?.status).toBe('fulfilled'); // and it is the current holder's
+    await g.store.release(b);
+  });
+
+  it("a stale turn's side effects are fenced too: cart writes over MCP and in process, and the vault", async () => {
+    const { uid, conv, token } = await user();
+    const a = await g.store.lock(uid, conv, 1_000);
+    const staleToken = await h.services.auth.issueToken(uid, 'genie', { fence: fenceOf(a) });
+    h.clock.advance(2_000);
+    const b = await g.store.lock(uid, conv, 60_000);
+
+    // Over MCP, with the stale turn's lease-bound token.
+    const session = await GenieMcpSession.open({
+      url: `${base.url}/mcp`,
+      token: staleToken.token,
+      timeoutMs: 10_000,
+      held: null,
+    });
+    const r = await session.callModelTool('add_to_cart', { dish_id: BOWL, quantity: 1 });
+    await session.close();
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.error.code).toBe('CONVERSATION_LEASE_LOST');
+    // In process (the agent's direct dependencies run under the turn's fence).
+    await expect(
+      runFenced(fenceOf(a), () =>
+        h.services.carts.mutate(uid, {
+          dish_id: BOWL,
+          quantity: 1,
+          mode: 'add',
+          replace_cart: false,
+        }),
+      ),
+    ).rejects.toMatchObject({ reason: 'CONVERSATION_LEASE_LOST' });
+    await expect(runFenced(fenceOf(a), () => g.vault.drop(uid, conv))).rejects.toMatchObject({
+      reason: 'CONVERSATION_LEASE_LOST',
+    });
+    expect(await cartQuantity(token)).toEqual([]);
+
+    // The current holder's token works.
+    const live = await h.services.auth.issueToken(uid, 'genie', { fence: fenceOf(b) });
+    const s2 = await GenieMcpSession.open({
+      url: `${base.url}/mcp`,
+      token: live.token,
+      timeoutMs: 10_000,
+      held: null,
+    });
+    const ok = await s2.callModelTool('add_to_cart', { dish_id: BOWL, quantity: 1 });
+    await s2.close();
+    expect(ok.ok).toBe(true);
+    expect(await cartQuantity(token)).toEqual([1]);
+    await g.store.release(b);
+  });
+
+  it('a turn that loses its lease is cancelled by the heartbeat and saves nothing', async () => {
+    const { uid, conv, token } = await user();
+    const saved = { ...DEFAULT_LIMITS };
+    // A short lease so the heartbeat runs during the test.
+    Object.assign(DEFAULT_LIMITS, { leaseMs: 300 });
+    g.restart();
+    try {
+      llm.script({ hang: true });
+      const events: GenieEvent[] = [];
+      const before = llm.calls.length; // calls accumulate across tests
+      const running = g.agent.sendMessage(uid, conv, 'add a bowl', (e) => events.push(e));
+      await waitFor(() => llm.calls.length > before);
+      // Another process takes the conversation over (its lease expired from that process's view).
+      await h.db.sql`update genie_conversations set lease_token = gen_random_uuid(),
+        lease_epoch = lease_epoch + 1 where id = ${conv}`;
+      await expect(running).rejects.toBeDefined();
+      expect(of(events, 'done')).toHaveLength(0);
+      expect(await cartQuantity(token)).toEqual([]);
+      const msgs = await h.db.sql<{ n: number }[]>`
+        select count(*)::int as n from genie_messages where conversation_id = ${conv} and role = 'assistant'`;
+      expect(msgs[0]?.n).toBe(0);
+    } finally {
+      Object.assign(DEFAULT_LIMITS, saved);
+      g.restart();
+      await h.db
+        .sql`update genie_conversations set lease_token = null, busy_until = null where id = ${conv}`;
+    }
+  });
+
+  it('a crashed holder is taken over once its lease expires, with a higher epoch', async () => {
+    const { uid, conv } = await user();
+    const crashed = await g.store.lock(uid, conv, 30_000);
+    await expect(g.store.lock(uid, conv, 30_000)).rejects.toMatchObject({
+      reason: 'CONVERSATION_BUSY',
+    });
+    h.clock.advance(30_001);
+    llm.script({ text: 'Hello again.' });
+    const next = await turn(uid, conv, 'hello');
+    expect(said(next)).toMatch(/Hello again/);
+    const [row] = await h.db.sql<{ epoch: string }[]>`
+      select lease_epoch::text as epoch from genie_conversations where id = ${conv}`;
+    expect(Number(row?.epoch)).toBeGreaterThan(crashed.lease.epoch);
   });
 });

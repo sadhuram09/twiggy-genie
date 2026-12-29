@@ -1,3 +1,4 @@
+import { withTx } from '../commerce/context.js';
 import { and, eq, lte } from 'drizzle-orm';
 import { z } from 'zod';
 
@@ -164,22 +165,25 @@ export class DurableVault implements ConfirmationVault {
       expiresAt,
       createdAt: this.now(),
     };
-    await this.db.orm
-      .insert(genieHeldConfirmations)
-      .values(values)
-      .onConflictDoUpdate({
-        target: genieHeldConfirmations.conversationId,
-        set: {
-          userId: values.userId,
-          actionId: values.actionId,
-          confirmationRowId: values.confirmationRowId,
-          keyId: values.keyId,
-          iv: values.iv,
-          sealed: values.sealed,
-          expiresAt: values.expiresAt,
-          createdAt: values.createdAt,
-        },
-      });
+    // V2.3: writes run in a transaction so a Genie turn's lease fence applies to them.
+    await withTx(this.db, (tx) =>
+      tx
+        .insert(genieHeldConfirmations)
+        .values(values)
+        .onConflictDoUpdate({
+          target: genieHeldConfirmations.conversationId,
+          set: {
+            userId: values.userId,
+            actionId: values.actionId,
+            confirmationRowId: values.confirmationRowId,
+            keyId: values.keyId,
+            iv: values.iv,
+            sealed: values.sealed,
+            expiresAt: values.expiresAt,
+            createdAt: values.createdAt,
+          },
+        }),
+    );
   }
 
   async peek(userId: string, conversationId: string, actionId: string): Promise<VaultEntry | null> {
@@ -192,10 +196,12 @@ export class DurableVault implements ConfirmationVault {
 
   async take(userId: string, conversationId: string, actionId: string): Promise<VaultEntry | null> {
     // DELETE … RETURNING: of two concurrent takes, exactly one receives the row.
-    const [row] = await this.db.orm
-      .delete(genieHeldConfirmations)
-      .where(this.#match(userId, conversationId, actionId))
-      .returning();
+    const [row] = await withTx(this.db, (tx) =>
+      tx
+        .delete(genieHeldConfirmations)
+        .where(this.#match(userId, conversationId, actionId))
+        .returning(),
+    );
     return row ? this.#open(row) : null;
   }
 
@@ -213,14 +219,16 @@ export class DurableVault implements ConfirmationVault {
   }
 
   async drop(userId: string, conversationId: string): Promise<void> {
-    await this.db.orm
-      .delete(genieHeldConfirmations)
-      .where(
-        and(
-          eq(genieHeldConfirmations.conversationId, conversationId),
-          eq(genieHeldConfirmations.userId, userId),
+    await withTx(this.db, (tx) =>
+      tx
+        .delete(genieHeldConfirmations)
+        .where(
+          and(
+            eq(genieHeldConfirmations.conversationId, conversationId),
+            eq(genieHeldConfirmations.userId, userId),
+          ),
         ),
-      );
+    );
   }
 
   async purgeExpired(): Promise<number> {

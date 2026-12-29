@@ -2,8 +2,9 @@ import type { McpHttpHandler } from '@modelcontextprotocol/server';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 
-import type { RateLimiter } from '../auth/rate-limit.js';
+import type { Limiter } from '../auth/rate-limit.js';
 import type { AuthService } from '../auth/service.js';
+import { HttpError } from '../http/errors.js';
 import type { Logger } from '../logger.js';
 import { toAuthInfo } from './server.js';
 import type { McpCaller } from './tools.js';
@@ -12,8 +13,8 @@ export interface McpRouteOptions {
   auth: AuthService;
   handler: McpHttpHandler;
   logger: Logger;
-  /** Per-token request budget for /mcp. */
-  limiter: RateLimiter;
+  /** Per-token request budget for /mcp (V2.3: shared across instances). */
+  limiter: Limiter;
   /**
    * Browser origins allowed to call /mcp (DNS-rebinding / cross-site protection). A request
    * WITHOUT an Origin header is a non-browser client and is allowed; it still needs a token.
@@ -63,7 +64,18 @@ export function createMcpRoute(opts: McpRouteOptions): Hono<{ Variables: { reque
     const header = c.req.header('authorization');
     if (!header) return rpcError(c, 401, -32001, 'Authentication required', challenge());
     const token = BEARER.exec(header)?.[1];
-    const ctx = token ? await opts.auth.authenticate(token) : null;
+    let ctx;
+    try {
+      ctx = token ? await opts.auth.authenticate(token) : null;
+    } catch (error) {
+      // V2.3: database unreachable while authenticating. Nothing ran; retry shortly.
+      if (error instanceof HttpError && error.status === 503) {
+        return rpcError(c, 503, -32000, 'Temporarily unavailable; retry shortly', {
+          'Retry-After': '5',
+        });
+      }
+      throw error;
+    }
     if (!ctx) {
       return rpcError(c, 401, -32001, 'Invalid or expired token', challenge('invalid_token'));
     }
@@ -71,7 +83,16 @@ export function createMcpRoute(opts: McpRouteOptions): Hono<{ Variables: { reque
       // Web-session tokens are for the browser app; mint an MCP token instead.
       return rpcError(c, 403, -32003, 'This token cannot be used for MCP');
     }
-    const r = opts.limiter.hit(ctx.tokenId);
+    let r;
+    try {
+      r = await opts.limiter.hit(ctx.tokenId);
+    } catch {
+      // V2.3: fail closed when the shared limiter is unreachable (never unlimited).
+      opts.logger.warn('mcp rate limiter unavailable', { request_id: c.get('requestId') });
+      return rpcError(c, 503, -32000, 'Temporarily unavailable; retry shortly', {
+        'Retry-After': '5',
+      });
+    }
     if (!r.ok) {
       return rpcError(c, 429, -32005, 'Too many requests', {
         'Retry-After': String(r.retryAfterSeconds),
@@ -83,6 +104,7 @@ export function createMcpRoute(opts: McpRouteOptions): Hono<{ Variables: { reque
       tokenId: ctx.tokenId,
       kind: ctx.kind as McpCaller['kind'],
       requestId: c.get('requestId'),
+      ...(ctx.fence ? { fence: ctx.fence } : {}),
     };
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<'timeout'>((resolve) => {

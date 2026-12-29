@@ -33,7 +33,14 @@ import {
 } from './provider.js';
 import type { GenieState, PendingAction, RecentItem } from './state.js';
 import type { ConversationStore, LockedConversation } from './store.js';
-import { MAX_MESSAGE_CHARS } from './store.js';
+import { fenceOf, MAX_MESSAGE_CHARS } from './store.js';
+import type { WriteFence } from '../db/fence.js';
+import { currentFence, runFenced } from '../db/fence.js';
+import type {
+  IdempotencyClaim,
+  IdempotencyRecord,
+  StoredOutcome,
+} from '../commerce/idempotency.js';
 import type { ConfirmationVault } from './vault.js';
 import type { ConfirmationOutcome } from '../commerce/checkout.js';
 import type { PlacedOrderDto } from '../commerce/orders.js';
@@ -80,6 +87,41 @@ export interface GenieLimits {
    * instance's memory. Default 8.
    */
   maxConcurrentTurns?: number;
+  /**
+   * V2.3 (K-04): the conversation lease. It is short and renewed every `leaseMs / 3` while the
+   * turn runs, so a crashed process frees its conversations within `leaseMs`. Renewal stops
+   * after `maxTurnMs` (the turn is then cancelled), so no turn can hold a lease forever.
+   */
+  leaseMs?: number;
+  maxTurnMs?: number;
+}
+
+/** V2.3 (K-02): a Genie request's Idempotency-Key (digests only), checked under the lease. */
+export interface GenieIdempotency {
+  readonly scope: 'genie.message' | 'genie.action' | 'genie.preview';
+  readonly keyHash: Buffer;
+  readonly requestHash: Buffer;
+}
+
+/** Most events a stored outcome keeps (replies stay well inside the record's size limit). */
+const MAX_STORED_EVENTS = 60;
+const MAX_STORED_BYTES = 48_000;
+
+/**
+ * The events of a stored outcome, validated again before they are sent, with `turn-start` and
+ * `done` marked `replayed` (nothing was run again).
+ */
+export function storedEvents(body: unknown): GenieEvent[] {
+  const list = (body as { events?: unknown } | null)?.events;
+  if (!Array.isArray(list)) return [];
+  const out: GenieEvent[] = [];
+  for (const raw of list) {
+    const parsed = GenieEventSchema.safeParse(raw);
+    if (!parsed.success) continue;
+    const e = parsed.data;
+    out.push(e.type === 'turn-start' || e.type === 'done' ? { ...e, replayed: true } : e);
+  }
+  return out;
 }
 
 /** SDK-level retries for Groq model requests (see streamText below). */
@@ -93,6 +135,8 @@ export const DEFAULT_LIMITS: GenieLimits = {
   contextMessages: 16,
   mcpTimeoutMs: 20_000,
   maxConcurrentTurns: 8,
+  leaseMs: 30_000,
+  maxTurnMs: 120_000,
 };
 
 /**
@@ -115,8 +159,11 @@ export interface GenieDeps {
   outcomes: GenieOutcomes;
   /** The MCP endpoint (a function when it is only known after the server starts listening). */
   mcpUrl: string | (() => string);
-  /** Issues a short-lived Genie-kind token for the user (and a way to revoke it after the turn). */
-  issueToken: (userId: string) => Promise<{ token: string; tokenId: string }>;
+  /**
+   * Issues a short-lived Genie-kind token for the user (and a way to revoke it after the turn).
+   * V2.3: bound to the turn's lease (`fence`), so its MCP writes are refused once the lease is lost.
+   */
+  issueToken: (userId: string, fence?: WriteFence) => Promise<{ token: string; tokenId: string }>;
   revokeToken: (userId: string, tokenId: string) => Promise<void>;
   /** null when no LLM provider is configured: trusted actions still work, chat does not. */
   provider: GenieProvider | null;
@@ -264,10 +311,7 @@ const SAFETY_CODES = new Set([
   'SPENDING_LIMIT_LOCKED',
   'OUT_OF_DELIVERY_AREA',
 ]);
-const UNCERTAIN = new Set(['TIMEOUT', 'MCP_UNAVAILABLE']);
-/** A1-08: lock leases cover the trusted MCP calls a turn or action may make (20 s each). */
-const LEASE_MARGIN_MS = 75_000;
-const ACTION_LEASE_MS = 90_000;
+const UNCERTAIN = new Set(['TIMEOUT', 'MCP_UNAVAILABLE', 'OUTCOME_UNKNOWN']);
 const PLACED_CLAIM =
   /\b(order (has been|was|is) (placed|confirmed)|i('ve| have) (placed|ordered)|placed your order|your order is on (its|the) way)\b/i;
 
@@ -323,6 +367,9 @@ export class GenieAgent {
   /** Model turns running now (A1-09). */
   #activeTurns = 0;
 
+  /** V2.3: the idempotency claim and the events recorded for each running turn. */
+  readonly #runs = new WeakMap<LockedConversation, TurnRun>();
+
   constructor(private readonly deps: GenieDeps) {
     this.#clock = deps.clock ?? (() => new Date());
     this.#open = deps.openSession ?? ((o) => GenieMcpSession.open(o));
@@ -346,6 +393,8 @@ export class GenieAgent {
      * needs a preview, the server-side guardrails and a deterministic approval.
      */
     input: 'text' | 'voice' = 'text',
+    /** V2.3 (K-02): the request's Idempotency-Key, if the client sent one. */
+    idem?: GenieIdempotency,
   ): Promise<void> {
     const message = text.trim();
     if (message.length === 0 || message.length > MAX_MESSAGE_CHARS) {
@@ -354,99 +403,88 @@ export class GenieAgent {
         `Message must be 1–${MAX_MESSAGE_CHARS} characters`,
       );
     }
-    // The lease outlasts the model's time limit plus the trusted calls around it (each MCP
-    // call is bounded at 20 s), so a live turn does not lose its lock (A1-08).
-    const conv = await this.deps.store.lock(
-      userId,
-      conversationId,
-      this.deps.limits.turnTimeoutMs + LEASE_MARGIN_MS,
-    );
-    const started = performance.now();
-    const turnId = randomUUID();
-    const safeEmit = guard(emit);
-    try {
-      safeEmit({ type: 'turn-start', turn_id: turnId, conversation_id: conversationId });
-      await this.deps.store.appendUser(conv, message);
-      const state: GenieState = structuredClone(conv.state);
+    await this.#turn(
+      { userId, conversationId, idem, emit, userText: message, ...(signal ? { signal } : {}) },
+      async ({ conv, turnId, started, safeEmit, signal: turnSignal }) => {
+        const state: GenieState = structuredClone(conv.state);
 
-      await this.#withSession(userId, conversationId, async (session) => {
-        // 0. The cart's order limit is authoritative; a limit the user states here is applied to it.
-        let limitNotice = await this.#syncLimit(userId, state, session, message);
-        // 0b. Allergens or a stricter diet stated here apply to the rest of this conversation.
-        const noted = await this.#noteRestrictions(userId, state, message);
-        if (noted) limitNotice = (limitNotice ?? '') + noted.note;
-        const offer = noted?.offer ?? null;
-        // 1. A pending consequential action is resolved deterministically, never by the LLM.
-        if (state.pending) {
-          const reply = classifyReply(message, PENDING_KIND[state.pending.kind]);
-          if (reply === 'approve' && input === 'voice') {
-            // A dictated "yes" keeps the action pending and shows its card again; only the
-            // on-screen button (or a typed reply) can carry it out.
-            const out = await this.#askOnScreen(
-              userId,
-              conversationId,
-              state,
-              replyLang(message),
-              safeEmit,
-            );
-            await this.#finish(conv, state, out, 'A', null, turnId, safeEmit, started);
-            return;
+        await this.#withSession(userId, conversationId, async (session) => {
+          // 0. The cart's order limit is authoritative; a limit the user states here is applied to it.
+          let limitNotice = await this.#syncLimit(userId, state, session, message);
+          // 0b. Allergens or a stricter diet stated here apply to the rest of this conversation.
+          const noted = await this.#noteRestrictions(userId, state, message);
+          if (noted) limitNotice = (limitNotice ?? '') + noted.note;
+          const offer = noted?.offer ?? null;
+          // 1. A pending consequential action is resolved deterministically, never by the LLM.
+          if (state.pending) {
+            const reply = classifyReply(message, PENDING_KIND[state.pending.kind]);
+            if (reply === 'approve' && input === 'voice') {
+              // A dictated "yes" keeps the action pending and shows its card again; only the
+              // on-screen button (or a typed reply) can carry it out.
+              const out = await this.#askOnScreen(
+                userId,
+                conversationId,
+                state,
+                replyLang(message),
+                safeEmit,
+              );
+              await this.#finish(conv, state, out, 'A', null, turnId, safeEmit, started);
+              return;
+            }
+            if (reply === 'approve') {
+              const { text: out, policy } = await this.#execute(
+                conv,
+                state,
+                state.pending,
+                session,
+                safeEmit,
+              );
+              await this.#finish(conv, state, out, policy, null, turnId, safeEmit, started);
+              return;
+            }
+            if (reply === 'decline') {
+              const out = await this.#decline(userId, conversationId, state, safeEmit);
+              await this.#finish(conv, state, out, 'A', null, turnId, safeEmit, started);
+              return;
+            }
+            // Anything else (a change, a condition, a question) leaves nothing approved.
+            await this.#invalidatePending(userId, conversationId, state, safeEmit);
           }
-          if (reply === 'approve') {
-            const { text: out, policy } = await this.#execute(
+          // 2. Normal LLM turn.
+          if (!this.deps.provider) {
+            safeEmit({
+              type: 'error',
+              code: 'GENIE_UNAVAILABLE',
+              message: 'The Genie language model is not configured on this server.',
+              recoverable: false,
+            });
+            await this.#finish(
               conv,
               state,
-              state.pending,
-              session,
+              'Genie is not available right now: no language model is configured. You can still use the Twiggy app or the MCP tools directly.',
+              'A',
+              null,
+              turnId,
               safeEmit,
+              started,
             );
-            await this.#finish(conv, state, out, policy, null, turnId, safeEmit, started);
             return;
           }
-          if (reply === 'decline') {
-            const out = await this.#decline(userId, conversationId, state, safeEmit);
-            await this.#finish(conv, state, out, 'A', null, turnId, safeEmit, started);
-            return;
-          }
-          // Anything else (a change, a condition, a question) leaves nothing approved.
-          await this.#invalidatePending(userId, conversationId, state, safeEmit);
-        }
-        // 2. Normal LLM turn.
-        if (!this.deps.provider) {
-          safeEmit({
-            type: 'error',
-            code: 'GENIE_UNAVAILABLE',
-            message: 'The Genie language model is not configured on this server.',
-            recoverable: false,
-          });
-          await this.#finish(
+          await this.#llmTurn(
             conv,
             state,
-            'Genie is not available right now: no language model is configured. You can still use the Twiggy app or the MCP tools directly.',
-            'A',
-            null,
-            turnId,
+            message,
+            session,
             safeEmit,
+            turnId,
             started,
+            turnSignal,
+            limitNotice,
+            offer,
           );
-          return;
-        }
-        await this.#llmTurn(
-          conv,
-          state,
-          message,
-          session,
-          safeEmit,
-          turnId,
-          started,
-          signal,
-          limitNotice,
-          offer,
-        );
-      });
-    } finally {
-      await this.deps.store.release(userId, conversationId, conv.leaseUntil).catch(() => undefined);
-    }
+        });
+      },
+    );
   }
 
   /** The approve / decline buttons: same trusted path as a typed "yes" / "no". */
@@ -456,37 +494,43 @@ export class GenieAgent {
     actionId: string,
     decision: 'approve' | 'decline',
     emit: Emit,
+    idem?: GenieIdempotency,
   ): Promise<void> {
-    const conv = await this.deps.store.lock(userId, conversationId, ACTION_LEASE_MS);
-    const started = performance.now();
-    const turnId = randomUUID();
-    const safeEmit = guard(emit);
-    try {
-      const state: GenieState = structuredClone(conv.state);
-      const pending = state.pending;
-      if (!pending || pending.id !== actionId) {
-        throw new DomainError(
-          'NO_PENDING_ACTION',
-          'Nothing is waiting for this approval (it may have been completed, replaced or expired)',
+    await this.#turn(
+      {
+        userId,
+        conversationId,
+        idem,
+        emit,
+        userText: null,
+        validate: (conv) => {
+          const pending = conv.state.pending;
+          if (!pending || pending.id !== actionId) {
+            throw new DomainError(
+              'NO_PENDING_ACTION',
+              'Nothing is waiting for this approval (it may have been completed, replaced or expired)',
+            );
+          }
+        },
+      },
+      async ({ conv, turnId, started, safeEmit }) => {
+        const state: GenieState = structuredClone(conv.state);
+        const pending = state.pending!;
+        await this.deps.store.appendUser(
+          conv,
+          decision === 'approve' ? '(Approved on screen)' : '(Declined on screen)',
         );
-      }
-      safeEmit({ type: 'turn-start', turn_id: turnId, conversation_id: conversationId });
-      await this.deps.store.appendUser(
-        conv,
-        decision === 'approve' ? '(Approved on screen)' : '(Declined on screen)',
-      );
-      await this.#withSession(userId, conversationId, async (session) => {
-        if (decision === 'approve') {
-          const { text, policy } = await this.#execute(conv, state, pending, session, safeEmit);
-          await this.#finish(conv, state, text, policy, null, turnId, safeEmit, started);
-        } else {
-          const text = await this.#decline(userId, conversationId, state, safeEmit);
-          await this.#finish(conv, state, text, 'A', null, turnId, safeEmit, started);
-        }
-      });
-    } finally {
-      await this.deps.store.release(userId, conversationId, conv.leaseUntil).catch(() => undefined);
-    }
+        await this.#withSession(userId, conversationId, async (session) => {
+          if (decision === 'approve') {
+            const { text, policy } = await this.#execute(conv, state, pending, session, safeEmit);
+            await this.#finish(conv, state, text, policy, null, turnId, safeEmit, started);
+          } else {
+            const text = await this.#decline(userId, conversationId, state, safeEmit);
+            await this.#finish(conv, state, text, 'A', null, turnId, safeEmit, started);
+          }
+        });
+      },
+    );
   }
 
   /**
@@ -494,81 +538,276 @@ export class GenieAgent {
    * the same approval flow as a model-requested preview. The confirmation id stays in the vault;
    * the browser only gets action handles. Any earlier pending action is superseded.
    */
-  async requestPreview(userId: string, conversationId: string, emit: Emit): Promise<void> {
-    const conv = await this.deps.store.lock(userId, conversationId, ACTION_LEASE_MS);
-    const started = performance.now();
-    const turnId = randomUUID();
-    const safeEmit = guard(emit);
-    try {
-      const state: GenieState = structuredClone(conv.state);
-      state.pending = null;
-      state.clarification = null;
-      safeEmit({ type: 'turn-start', turn_id: turnId, conversation_id: conversationId });
-      await this.deps.store.appendUser(conv, '(Review order pressed)');
-      await this.#withSession(userId, conversationId, async (session) => {
-        await this.#syncLimit(userId, state, session, '');
-        if (hasRestrictions(state.restrictions)) {
-          const blocked = await this.#restrictionBlock(
-            userId,
-            state.restrictions,
-            await this.#cartDishIds(session),
+  async requestPreview(
+    userId: string,
+    conversationId: string,
+    emit: Emit,
+    idem?: GenieIdempotency,
+  ): Promise<void> {
+    await this.#turn(
+      { userId, conversationId, idem, emit, userText: null },
+      async ({ conv, turnId, started, safeEmit }) => {
+        const state: GenieState = structuredClone(conv.state);
+        state.pending = null;
+        state.clarification = null;
+        await this.deps.store.appendUser(conv, '(Review order pressed)');
+        await this.#withSession(userId, conversationId, async (session) => {
+          await this.#syncLimit(userId, state, session, '');
+          if (hasRestrictions(state.restrictions)) {
+            const blocked = await this.#restrictionBlock(
+              userId,
+              state.restrictions,
+              await this.#cartDishIds(session),
+            );
+            if (blocked) {
+              state.phase = 'cart_ready';
+              const text = `I can't prepare a preview: ${blocked.message}`;
+              await this.#finish(conv, state, text, 'D', null, turnId, safeEmit, started);
+              return;
+            }
+          }
+          const callId = randomUUID();
+          const label = TOOL_LABELS['preview_order'] ?? 'Pricing the order';
+          const max = state.limit_inr;
+          safeEmit({ type: 'tool-started', call_id: callId, tool: 'preview_order', label });
+          const t0 = performance.now();
+          const r = await session.callTrusted(
+            'preview_order',
+            max !== null ? { max_total_inr: max } : {},
           );
-          if (blocked) {
+          if (!r.ok) {
+            safeEmit({
+              type: 'tool-failed',
+              call_id: callId,
+              tool: 'preview_order',
+              label,
+              code: r.error.code,
+              message: r.error.message.slice(0, 300),
+            });
             state.phase = 'cart_ready';
-            const text = `I can't prepare a preview: ${blocked.message}`;
+            const text = `I couldn't prepare a preview: ${r.error.message}`;
             await this.#finish(conv, state, text, 'D', null, turnId, safeEmit, started);
             return;
           }
-        }
-        const callId = randomUUID();
-        const label = TOOL_LABELS['preview_order'] ?? 'Pricing the order';
-        const max = state.limit_inr;
-        safeEmit({ type: 'tool-started', call_id: callId, tool: 'preview_order', label });
-        const t0 = performance.now();
-        const r = await session.callTrusted(
-          'preview_order',
-          max !== null ? { max_total_inr: max } : {},
-        );
-        if (!r.ok) {
           safeEmit({
-            type: 'tool-failed',
+            type: 'tool-completed',
             call_id: callId,
             tool: 'preview_order',
             label,
-            code: r.error.code,
-            message: r.error.message.slice(0, 300),
+            duration_ms: Math.round(performance.now() - t0),
+            summary: summarize('preview_order', r.data),
           });
-          state.phase = 'cart_ready';
-          const text = `I couldn't prepare a preview: ${r.error.message}`;
-          await this.#finish(conv, state, text, 'D', null, turnId, safeEmit, started);
+          // This path is driven by the app's own button, so the reply points at the card the
+          // app renders from the structured event instead of repeating it in prose.
+          const ready = r.data['status'] === 'ready';
+          const offered = ready
+            ? await this.#offerFinal(conv, state, r.data, session, safeEmit)
+            : this.#offerApprovals(conv, state, r.data, max, safeEmit);
+          const text = !offered
+            ? ready
+              ? 'Here is your order preview.'
+              : 'This order needs your approval first.'
+            : ready
+              ? 'Here is your order preview. Check it, then confirm or decline on the card.'
+              : 'This order needs your approval first. Approve or decline it on the card; the final preview comes after.';
+          await this.#finish(conv, state, text, 'F', null, turnId, safeEmit, started);
+        });
+      },
+    );
+  }
+
+  // ─── Turn runner (V2.3) ───────────────────────────────────────────────────────────────
+
+  /**
+   * Runs one turn (a message, an approval or a preview) under a renewable conversation lease:
+   *  1. acquire the lease (fencing token + epoch);
+   *  2. with an Idempotency-Key, answer a known key from its record and never run it again: a
+   *     completed one is replayed, and one whose turn died is reported as interrupted;
+   *  3. claim the key and append the user message in one fenced transaction;
+   *  4. run the turn with every write fenced by the lease, renewing it while it runs;
+   *  5. the turn's final commit (reply, state and idempotency outcome) is one fenced transaction.
+   * A lost lease aborts the turn; anything it then tries to write is refused.
+   */
+  async #turn(
+    opts: {
+      userId: string;
+      conversationId: string;
+      idem: GenieIdempotency | undefined;
+      emit: Emit;
+      /** The user message to append (null: the body appends its own). */
+      userText: string | null;
+      signal?: AbortSignal;
+      /** Checks run under the lease before anything is written (no idempotency record). */
+      validate?: (conv: LockedConversation) => void;
+    },
+    body: (ctx: {
+      conv: LockedConversation;
+      turnId: string;
+      started: number;
+      safeEmit: Emit;
+      signal: AbortSignal;
+    }) => Promise<void>,
+  ): Promise<void> {
+    const { userId, conversationId, idem } = opts;
+    const safeEmit = guard(opts.emit);
+    const claim: IdempotencyClaim | null = idem
+      ? { userId, scope: idem.scope, keyHash: idem.keyHash, requestHash: idem.requestHash }
+      : null;
+    const leaseMs = this.deps.limits.leaseMs ?? DEFAULT_LIMITS.leaseMs!;
+    let conv: LockedConversation;
+    try {
+      conv = await this.deps.store.lock(userId, conversationId, leaseMs);
+    } catch (error) {
+      // Busy: the same request may be the one running (a client retry while it streams).
+      if (claim && error instanceof DomainError && error.reason === 'CONVERSATION_BUSY') {
+        const row = await this.deps.store.findRequest(claim);
+        if (row && row.requestHash.equals(claim.requestHash)) {
+          if (row.status !== 'in_progress' && row.response) {
+            this.#replay(row, safeEmit);
+            return;
+          }
+          throw new DomainError(
+            'IDEMPOTENCY_IN_PROGRESS',
+            'Genie is still working on this request. Retry shortly to get its reply.',
+          );
+        }
+      }
+      throw error;
+    }
+
+    const lease = new AbortController();
+    const signal = opts.signal ? AbortSignal.any([opts.signal, lease.signal]) : lease.signal;
+    const stopHeartbeat = this.#heartbeat(conv, leaseMs, lease);
+    const turnId = randomUUID();
+    const run: TurnRun = { claim: null, events: [], finished: false };
+    const recordingEmit: Emit = (e) => {
+      run.events.push(e);
+      safeEmit(e);
+    };
+    try {
+      if (claim) {
+        const row = await this.deps.store.findRequest(claim);
+        if (row) {
+          if (!row.requestHash.equals(claim.requestHash)) throw keyReused();
+          await this.#answerKnown(conv, claim, row, safeEmit);
           return;
         }
-        safeEmit({
-          type: 'tool-completed',
-          call_id: callId,
-          tool: 'preview_order',
-          label,
-          duration_ms: Math.round(performance.now() - t0),
-          summary: summarize('preview_order', r.data),
-        });
-        // This path is driven by the app's own button, so the reply points at the card the
-        // app renders from the structured event instead of repeating it in prose.
-        const ready = r.data['status'] === 'ready';
-        const offered = ready
-          ? await this.#offerFinal(conv, state, r.data, session, safeEmit)
-          : this.#offerApprovals(conv, state, r.data, max, safeEmit);
-        const text = !offered
-          ? ready
-            ? 'Here is your order preview.'
-            : 'This order needs your approval first.'
-          : ready
-            ? 'Here is your order preview. Check it, then confirm or decline on the card.'
-            : 'This order needs your approval first. Approve or decline it on the card; the final preview comes after.';
-        await this.#finish(conv, state, text, 'F', null, turnId, safeEmit, started);
+      }
+      opts.validate?.(conv);
+      const startedTurn = await this.deps.store.startTurn(conv, opts.userText ?? '', claim, {
+        appendMessage: opts.userText !== null,
       });
+      if (startedTurn.existing) {
+        // Claimed concurrently through another conversation or after expiry: same rules.
+        if (!startedTurn.existing.requestHash.equals(claim!.requestHash)) throw keyReused();
+        await this.#answerKnown(conv, claim!, startedTurn.existing, safeEmit);
+        return;
+      }
+      run.claim = claim;
+      this.#runs.set(conv, run);
+      const started = performance.now();
+      recordingEmit({ type: 'turn-start', turn_id: turnId, conversation_id: conversationId });
+      await runFenced(fenceOf(conv), () =>
+        body({ conv, turnId, started, safeEmit: recordingEmit, signal }),
+      );
+    } catch (error) {
+      if (run.claim && !run.finished) {
+        // The turn may have done part of its work: record that, so a retry never runs it again.
+        const code = error instanceof DomainError ? error.reason : 'INTERNAL_ERROR';
+        const message =
+          error instanceof DomainError ? error.message : 'Genie hit an unexpected error';
+        const events = [
+          ...run.events,
+          { type: 'error', code, message, recoverable: code !== 'INTERNAL_ERROR' } as GenieEvent,
+          { type: 'done', turn_id: turnId, policy: 'A', usage: null } as GenieEvent,
+        ];
+        await this.deps.store
+          .interruptTurn(conv, run.claim, { status: 200, body: { events: bounded(events) } })
+          .catch(() => undefined);
+      }
+      throw error;
     } finally {
-      await this.deps.store.release(userId, conversationId, conv.leaseUntil).catch(() => undefined);
+      stopHeartbeat();
+      this.#runs.delete(conv);
+      await this.deps.store.release(conv).catch(() => undefined);
     }
+  }
+
+  /**
+   * Renews the lease every `leaseMs / 3`. If it can no longer be renewed (taken over, or the
+   * database is unreachable until it would expire), or the turn has run for `maxTurnMs`, the
+   * turn is cancelled through `abort`. Returns the stop function.
+   */
+  #heartbeat(conv: LockedConversation, leaseMs: number, abort: AbortController): () => void {
+    const every = Math.max(50, Math.floor(leaseMs / 3));
+    const maxTurnMs = this.deps.limits.maxTurnMs ?? DEFAULT_LIMITS.maxTurnMs!;
+    const startedAt = Date.now();
+    let busy = false;
+    const timer = setInterval(() => {
+      if (busy || abort.signal.aborted) return;
+      if (Date.now() - startedAt >= maxTurnMs) {
+        this.deps.logger.warn('genie turn cancelled: maximum duration', { max_ms: maxTurnMs });
+        abort.abort(new Error('turn exceeded its maximum duration'));
+        return;
+      }
+      busy = true;
+      this.deps.store
+        .renew(conv, leaseMs)
+        .then((ok) => {
+          if (!ok) {
+            this.deps.logger.warn('genie lease lost', { epoch: conv.lease.epoch });
+            abort.abort(new Error('conversation lease lost'));
+          }
+        })
+        .catch(() => {
+          // Keep trying while the lease is still valid; stop the turn before it would expire.
+          if (this.#clock().getTime() + every >= conv.lease.until.getTime()) {
+            abort.abort(new Error('conversation lease could not be renewed'));
+          }
+        })
+        .finally(() => {
+          busy = false;
+        });
+    }, every);
+    timer.unref();
+    return () => clearInterval(timer);
+  }
+
+  /** A known key under our lease: replay its record, or record a dead turn as interrupted. */
+  async #answerKnown(
+    conv: LockedConversation,
+    claim: IdempotencyClaim,
+    row: IdempotencyRecord,
+    emit: Emit,
+  ): Promise<void> {
+    if (row.status !== 'in_progress' && row.response) {
+      this.#replay(row, emit);
+      return;
+    }
+    // In progress, but we hold the lease: that turn is no longer running (crash or lost lease).
+    const turnId = randomUUID();
+    const result: StoredOutcome = {
+      status: 200,
+      body: {
+        events: [
+          { type: 'turn-start', turn_id: turnId, conversation_id: conv.id },
+          {
+            type: 'error',
+            code: 'REQUEST_INTERRUPTED',
+            message:
+              'Your earlier request was interrupted before Genie finished, so it was not run again. Some steps may already have been done: check your cart and orders before trying again.',
+            recoverable: true,
+          },
+          { type: 'done', turn_id: turnId, policy: 'A', usage: null },
+        ],
+      },
+    };
+    const stored = await this.deps.store.settleAbandoned(conv, claim, result);
+    this.#replay({ ...row, response: stored.body }, emit);
+  }
+
+  #replay(row: Pick<IdempotencyRecord, 'response'>, emit: Emit): void {
+    for (const e of storedEvents(row.response)) emit(e);
   }
 
   // ─── LLM turn ─────────────────────────────────────────────────────────────────────────
@@ -2317,7 +2556,7 @@ export class GenieAgent {
     let issued: { token: string; tokenId: string } | null = null;
     let session: GenieMcpSession;
     try {
-      issued = await this.deps.issueToken(userId);
+      issued = await this.deps.issueToken(userId, currentFence() ?? undefined);
       session = await this.#open({
         url: typeof this.deps.mcpUrl === 'function' ? this.deps.mcpUrl() : this.deps.mcpUrl,
         token: issued.token,
@@ -2354,16 +2593,29 @@ export class GenieAgent {
     // Trusted-path replies (placement, decline, approvals, cancel/replace, unavailable) were not
     // streamed by a model: send them now so every turn shows a reply, not just its events.
     if (!streamed && text.trim()) emit({ type: 'text-delta', text: text.trim() });
-    await this.deps.store.appendAssistant(conv, text.trim() || '…', {
-      policy,
-      model: usage?.model ?? null,
-      inputTokens: usage?.input_tokens ?? null,
-      outputTokens: usage?.output_tokens ?? null,
-      toolCalls: usage?.tool_calls ?? 0,
-      providerMs: usage?.provider_ms ?? 0,
-      totalMs: Math.round(performance.now() - started),
+    const done: GenieEvent = { type: 'done', turn_id: turnId, policy, usage };
+    const run = this.#runs.get(conv);
+    // V2.3: reply, state and the request's idempotency outcome commit together, fenced.
+    await this.deps.store.finishTurn(conv, {
+      content: text.trim() || '…',
+      usage: {
+        policy,
+        model: usage?.model ?? null,
+        inputTokens: usage?.input_tokens ?? null,
+        outputTokens: usage?.output_tokens ?? null,
+        toolCalls: usage?.tool_calls ?? 0,
+        providerMs: usage?.provider_ms ?? 0,
+        totalMs: Math.round(performance.now() - started),
+      },
+      state,
+      outcome: run?.claim
+        ? {
+            claim: run.claim,
+            result: { status: 200, body: { events: bounded([...run.events, done]) } },
+          }
+        : null,
     });
-    await this.deps.store.saveState(conv, state);
+    if (run) run.finished = true;
     this.deps.logger.info('genie turn', {
       policy,
       phase: state.phase,
@@ -2375,8 +2627,56 @@ export class GenieAgent {
       provider_ms: usage?.provider_ms ?? 0,
       total_ms: Math.round(performance.now() - started),
     });
-    emit({ type: 'done', turn_id: turnId, policy, usage });
+    emit(done);
   }
+}
+
+interface TurnRun {
+  claim: IdempotencyClaim | null;
+  events: GenieEvent[];
+  finished: boolean;
+}
+
+const keyReused = () =>
+  new DomainError(
+    'IDEMPOTENCY_KEY_REUSED',
+    'This Idempotency-Key was already used for a different request. Use a new key for a new request.',
+  );
+
+/**
+ * Events kept for replay: consecutive text is merged, and the list is bounded. If it is still
+ * too large, only the outcome events are kept (the reply text is in the conversation history).
+ */
+function bounded(events: readonly GenieEvent[]): GenieEvent[] {
+  const merged: GenieEvent[] = [];
+  for (const e of events) {
+    const last = merged[merged.length - 1];
+    if (e.type === 'text-delta' && last?.type === 'text-delta') {
+      merged[merged.length - 1] = { type: 'text-delta', text: last.text + e.text };
+    } else merged.push(e);
+  }
+  let out =
+    merged.length > MAX_STORED_EVENTS
+      ? [merged[0]!, ...merged.slice(-MAX_STORED_EVENTS + 1)]
+      : merged;
+  if (JSON.stringify(out).length > MAX_STORED_BYTES) {
+    const keep = new Set([
+      'turn-start',
+      'order-placed',
+      'preview',
+      'approval-required',
+      'confirmation-required',
+      'state',
+      'error',
+      'done',
+    ]);
+    out = out.filter((e) => keep.has(e.type));
+    if (JSON.stringify(out).length > MAX_STORED_BYTES)
+      out = out.filter(
+        (e) => e.type === 'turn-start' || e.type === 'done' || e.type === 'order-placed',
+      );
+  }
+  return out;
 }
 
 /** JSON schema offered to the model: trusted-only properties removed. */

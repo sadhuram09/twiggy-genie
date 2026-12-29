@@ -221,12 +221,25 @@ export const authTokens = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    /**
+     * V2.3: a Genie token is bound to the conversation lease of the turn that issued it. Every
+     * commerce transaction made with it first checks that the lease is still that turn's
+     * (a fencing token), so a turn that lost its lease can no longer change anything.
+     */
+    leaseConversationId: uuid('lease_conversation_id').references(() => genieConversations.id, {
+      onDelete: 'cascade',
+    }),
+    leaseToken: uuid('lease_token'),
   },
   (t) => [
     uniqueIndex('auth_tokens_token_hash_key').on(t.tokenHash),
     index('auth_tokens_user_idx').on(t.userId),
     check('auth_tokens_hash_len', sql`octet_length(${t.tokenHash}) = 32`),
     check('auth_tokens_expiry_after_create', sql`${t.expiresAt} > ${t.createdAt}`),
+    check(
+      'auth_tokens_lease_binding',
+      sql`(${t.leaseConversationId} is null) = (${t.leaseToken} is null) and (${t.leaseToken} is null or ${t.kind} = 'genie')`,
+    ),
   ],
 );
 
@@ -650,12 +663,18 @@ export const genieConversations = pgTable(
     title: text('title'),
     state: jsonb('state').notNull(),
     stateVersion: integer('state_version').notNull().default(0),
+    /** Lease expiry: the turn holding the lease renews it while it runs (V2.3). */
     busyUntil: timestamp('busy_until', { withTimezone: true }),
+    /** V2.3 fencing token of the current lease holder; null when no turn holds it. */
+    leaseToken: uuid('lease_token'),
+    /** V2.3: incremented by every acquisition, so later holders always have a higher epoch. */
+    leaseEpoch: bigint('lease_epoch', { mode: 'number' }).notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
   },
   (t) => [
     index('genie_conversations_user_updated_idx').on(t.userId, t.updatedAt),
+    check('genie_conversations_lease_epoch', sql`${t.leaseEpoch} >= 0`),
     check(
       'genie_conversations_title_len',
       sql`${t.title} is null or char_length(${t.title}) <= 120`,
@@ -739,5 +758,78 @@ export const genieHeldConfirmations = pgTable(
       sql`octet_length(${t.sealed}) between 17 and 4096`,
     ),
     check('genie_held_confirmations_key_id', sql`${t.keyId} ~ '^[A-Za-z0-9_-]{1,32}$'`),
+  ],
+);
+
+/**
+ * V2.3: idempotency records for client-supplied `Idempotency-Key` headers, scoped to the user and
+ * the operation. Only digests of the key and of the canonical request are stored. A REST
+ * mutation writes its record in the same transaction as the change, so a record exists exactly
+ * when the change committed. A Genie turn claims its record when it starts (`in_progress`, with
+ * the lease epoch of the turn) and completes it in the transaction that saves the turn.
+ */
+export const idempotencyKeys = pgTable(
+  'idempotency_keys',
+  {
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    scope: text('scope').notNull(),
+    keyHash: bytea('key_hash').notNull(),
+    requestHash: bytea('request_hash').notNull(),
+    status: text('status').notNull(),
+    conversationId: uuid('conversation_id').references(() => genieConversations.id, {
+      onDelete: 'cascade',
+    }),
+    leaseEpoch: bigint('lease_epoch', { mode: 'number' }),
+    responseStatus: smallint('response_status'),
+    response: jsonb('response'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.scope, t.keyHash] }),
+    index('idempotency_keys_expires_idx').on(t.expiresAt),
+    check(
+      'idempotency_keys_scope',
+      sql`${t.scope} in ('cart.mutation', 'genie.message', 'genie.action', 'genie.preview')`,
+    ),
+    check(
+      'idempotency_keys_status',
+      sql`${t.status} in ('in_progress', 'completed', 'interrupted')`,
+    ),
+    check('idempotency_keys_key_len', sql`octet_length(${t.keyHash}) = 32`),
+    check('idempotency_keys_request_len', sql`octet_length(${t.requestHash}) = 32`),
+    check(
+      'idempotency_keys_completed_response',
+      sql`${t.status} = 'in_progress' or ${t.response} is not null`,
+    ),
+    check(
+      'idempotency_keys_response_size',
+      sql`${t.response} is null or pg_column_size(${t.response}) <= 65536`,
+    ),
+  ],
+);
+
+/**
+ * V2.3: shared fixed-window rate-limit counters, so every application instance enforces the same
+ * limit. Keys are SHA-256 digests (never raw IP addresses, e-mail addresses or tokens). Rows
+ * expire after their window and are deleted in batches.
+ */
+export const rateLimitBuckets = pgTable(
+  'rate_limit_buckets',
+  {
+    name: text('name').notNull(),
+    keyHash: bytea('key_hash').notNull(),
+    windowStart: timestamp('window_start', { withTimezone: true }).notNull(),
+    hits: integer('hits').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.name, t.keyHash, t.windowStart] }),
+    index('rate_limit_buckets_expires_idx').on(t.expiresAt),
+    check('rate_limit_buckets_key_len', sql`octet_length(${t.keyHash}) = 32`),
+    check('rate_limit_buckets_hits', sql`${t.hits} > 0`),
   ],
 );

@@ -11,6 +11,7 @@ import { secureHeaders } from 'hono/secure-headers';
 
 import type { CatalogState } from './catalog/service.js';
 import type { Database } from './db/client.js';
+import { classifyDbError } from './db/errors.js';
 import type { ApiOptions, ApiServices } from './http/api.js';
 import { createApiRoutes } from './http/api.js';
 import { HttpError, errorBody } from './http/errors.js';
@@ -42,6 +43,8 @@ type DatabaseCheck =
 const API_PREFIXES = ['/api/', '/mcp', '/.well-known/'];
 const isApiPath = (p: string): boolean =>
   p === '/api' || API_PREFIXES.some((prefix) => p === prefix || p.startsWith(prefix));
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 export function createApp({ logger, db, catalog, webDistDir, api, mcp, commit }: AppDeps): Hono {
   const app = new Hono();
@@ -146,6 +149,39 @@ export function createApp({ logger, db, catalog, webDistDir, api, mcp, commit }:
         errorBody(err.code, err.message, reqId, err.details, err.retryable),
         err.status,
       );
+    }
+    // V2.3 (O-01): a database failure outside a transaction (withTx translates its own). A safe
+    // method changed nothing and may be retried; for any other method this layer cannot know
+    // whether an earlier statement of the request was applied, so it never claims a rollback.
+    const kind = classifyDbError(err);
+    if (kind !== 'other') {
+      const safe = SAFE_METHODS.has(c.req.method);
+      logger.warn('database unavailable', {
+        request_id: reqId,
+        path: c.req.path,
+        kind,
+        error: err,
+      });
+      c.header('Retry-After', '5');
+      return safe
+        ? c.json(
+            errorBody(
+              'SERVICE_UNAVAILABLE',
+              'The database was briefly unavailable. Please retry.',
+              reqId,
+              undefined,
+              true,
+            ),
+            503,
+          )
+        : c.json(
+            errorBody(
+              'OUTCOME_UNKNOWN',
+              'The database became unavailable during this request, so whether it completed is unknown. Check the current state before trying again.',
+              reqId,
+            ),
+            503,
+          );
     }
     logger.error('unhandled error', { request_id: reqId, path: c.req.path, error: err });
     return c.json(errorBody('INTERNAL_ERROR', 'Internal server error', reqId), 500);

@@ -16,6 +16,7 @@
  *   tsx scripts/bench/load.ts --mode sweep --pid <pid> --db <url> --idle 30 --label v1-sweep
  */
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { parseArgs } from 'node:util';
@@ -40,6 +41,8 @@ const { values: arg } = parseArgs({
     out: { type: 'string', default: 'bench/results' },
     dish: { type: 'string', default: 'D0005' },
     restaurant: { type: 'string', default: 'R001' },
+    // V2.3: send a fresh Idempotency-Key with every REST cart change (measures its overhead).
+    idempotency: { type: 'boolean', default: false },
   },
 });
 
@@ -142,11 +145,20 @@ interface Driver {
 }
 
 function restDriver(token: string): Promise<Driver> {
-  const req = async (method: string, path: string, body?: unknown): Promise<Outcome> => {
+  const req = async (
+    method: string,
+    path: string,
+    body?: unknown,
+    key?: string,
+  ): Promise<Outcome> => {
     try {
       const r = await fetch(arg.base + path, {
         method,
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          ...(key ? { 'idempotency-key': key } : {}),
+        },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
       const text = await r.text();
@@ -164,7 +176,12 @@ function restDriver(token: string): Promise<Driver> {
         case 'menu':
           return req('GET', `/api/restaurants/${arg.restaurant}/menu`);
         case 'cart_set':
-          return req('POST', '/api/cart/items', { dish_id: arg.dish, quantity: 1, mode: 'set' });
+          return req(
+            'POST',
+            '/api/cart/items',
+            { dish_id: arg.dish, quantity: 1, mode: 'set' },
+            arg.idempotency ? randomUUID() : undefined,
+          );
         case 'preview':
           return req('POST', '/api/checkout/preview', {});
         case 'place':

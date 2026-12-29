@@ -13,7 +13,7 @@ import type { Dish, Restaurant } from '../domain/types.js';
 import type { DishWithRestaurant } from './catalog-reads.js';
 import { readDishes } from './catalog-reads.js';
 import type { CommerceDeps, Exec, Tx } from './context.js';
-import { invalidateCheckout, withTx } from './context.js';
+import { inTx, invalidateCheckout, withTx } from './context.js';
 import { DomainError, throwViolations } from './errors.js';
 import { DishId, InrAmount } from './inputs.js';
 import { paiseToInr } from './money-dto.js';
@@ -261,10 +261,14 @@ export class CartService {
      * is still at this version, checked under the cart's row lock, so an approval given for one
      * cart can never change a different one.
      */
-    opts: { expectedVersion?: number } = {},
+    opts: {
+      expectedVersion?: number;
+      /** V2.3: run inside this transaction (the idempotency record commits with the change). */
+      tx?: Tx;
+    } = {},
   ): Promise<CartChangeDto> {
     const now = this.deps.clock();
-    return withTx(this.deps.db, async (tx) => {
+    return inTx(this.deps.db, opts.tx, async (tx) => {
       const shopper = await loadShopper(tx, userId, 'share');
       const cart = await getOrCreateCartForUpdate(tx, userId, now);
       if (opts.expectedVersion !== undefined && cart.version !== opts.expectedVersion) {
@@ -415,9 +419,9 @@ export class CartService {
     });
   }
 
-  async clear(userId: string): Promise<CartDto> {
+  async clear(userId: string, opts: { tx?: Tx } = {}): Promise<CartDto> {
     const now = this.deps.clock();
-    return withTx(this.deps.db, async (tx) => {
+    return inTx(this.deps.db, opts.tx, async (tx) => {
       const shopper = await loadShopper(tx, userId, 'share');
       const cart = await getOrCreateCartForUpdate(tx, userId, now);
       const lines = await readCartLines(tx, cart.id);

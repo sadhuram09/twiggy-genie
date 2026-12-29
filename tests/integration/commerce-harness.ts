@@ -21,7 +21,7 @@ import { RateLimiter } from '../../src/server/auth/rate-limit.js';
 import { ingestCatalog } from '../../src/server/catalog/ingest.js';
 import { CatalogService } from '../../src/server/catalog/service.js';
 import { createCommerceServices } from '../../src/server/commerce/index.js';
-import type { Database } from '../../src/server/db/client.js';
+import type { Database, DbTimeouts } from '../../src/server/db/client.js';
 import { createDatabase } from '../../src/server/db/client.js';
 import { runMigrations } from '../../src/server/db/migrate.js';
 import type { ApiServices } from '../../src/server/http/api.js';
@@ -103,7 +103,12 @@ export interface GenieHarness {
    * take effect) but their replies are lost (TIMEOUT), as when a connection drops after commit.
    * V2.2: the next N order-outcome checks fail (as when the database is briefly unreachable).
    */
-  faults: { lostPlaceReplies: number; lostAddReplies: number; outcomeFailures: number };
+  faults: {
+    lostPlaceReplies: number;
+    lostAddReplies: number;
+    outcomeFailures: number;
+    lostCode: 'TIMEOUT' | 'OUTCOME_UNKNOWN';
+  };
 }
 
 export async function createHarness(
@@ -113,6 +118,13 @@ export async function createHarness(
     mcpAllowedOrigins?: string[];
     /** Pool size (default 12). Small pools expose transactions that wait for a second connection. */
     dbMax?: number;
+    /**
+     * V2.3: a second application instance on the same database (no reset, no catalogue import),
+     * sharing the given clock, as two processes behind a load balancer would.
+     */
+    attachTo?: Harness;
+    /** V2.3: server-side database timeouts (none by default, as for scripts). */
+    dbTimeouts?: DbTimeouts;
     genie?: {
       model: LanguageModel;
       modelId?: string;
@@ -122,14 +134,21 @@ export async function createHarness(
     };
   } = {},
 ): Promise<Harness> {
-  await resetTestDatabase();
-  await runMigrations(testDatabaseUrl);
-  const db = createDatabase(testDatabaseUrl, { max: opts.dbMax ?? 12 });
-  const { parsed, datasetSha256 } = await officialDataset();
-  await ingestCatalog(db, parsed, datasetSha256);
+  if (!opts.attachTo) {
+    await resetTestDatabase();
+    await runMigrations(testDatabaseUrl);
+  }
+  const db = createDatabase(testDatabaseUrl, {
+    max: opts.dbMax ?? 12,
+    timeouts: opts.dbTimeouts ?? null,
+  });
+  if (!opts.attachTo) {
+    const { parsed, datasetSha256 } = await officialDataset();
+    await ingestCatalog(db, parsed, datasetSha256);
+  }
   const catalog = new CatalogService(db);
   await catalog.load();
-  const clock = testClock();
+  const clock = opts.attachTo?.clock ?? testClock();
   const make = () =>
     createCommerceServices({ db, catalog, clock: clock.now, config: { simTimeScale: 0.1 } });
   const services = make();
@@ -142,16 +161,22 @@ export async function createHarness(
     const g = opts.genie;
     let baseUrl = '';
     const store = new ConversationStore(db, clock.now, 30);
-    const faults = { lostPlaceReplies: 0, lostAddReplies: 0, outcomeFailures: 0 };
-    const lost: ToolOutcome = {
+    const faults = {
+      lostPlaceReplies: 0,
+      lostAddReplies: 0,
+      outcomeFailures: 0,
+      /** V2.3: the code a lost reply reports (TIMEOUT, or OUTCOME_UNKNOWN for a lost commit). */
+      lostCode: 'TIMEOUT' as 'TIMEOUT' | 'OUTCOME_UNKNOWN',
+    };
+    const lostReply = (): ToolOutcome => ({
       ok: false,
       error: {
-        code: 'TIMEOUT',
+        code: faults.lostCode,
         message: 'The tool did not answer in time.',
         retryable: true,
         next_action: 'The outcome is unknown.',
       },
-    };
+    });
     const openSession = async (o: Parameters<typeof GenieMcpSession.open>[0]) => {
       const s = await GenieMcpSession.open(o);
       const place = s.placeApproved.bind(s);
@@ -165,14 +190,14 @@ export async function createHarness(
         } finally {
           await side.close();
         }
-        return lost;
+        return lostReply();
       };
       const model = s.callModelTool.bind(s);
       s.callModelTool = async (name, args, signal) => {
         if (name !== 'add_to_cart' || faults.lostAddReplies <= 0) return model(name, args, signal);
         faults.lostAddReplies--;
         await model(name, args, signal);
-        return lost;
+        return lostReply();
       };
       return s;
     };
@@ -196,8 +221,8 @@ export async function createHarness(
           if (!baseUrl) throw new Error('call genie.setBaseUrl(listen().url) first');
           return `${baseUrl}/mcp`;
         },
-        issueToken: async (userId) => {
-          const t = await services.auth.issueToken(userId, 'genie');
+        issueToken: async (userId, fence) => {
+          const t = await services.auth.issueToken(userId, 'genie', fence ? { fence } : {});
           return { token: t.token, tokenId: t.tokenId };
         },
         revokeToken: async (userId, tokenId) => {
@@ -229,7 +254,8 @@ export async function createHarness(
           },
         },
       });
-    const ring = VaultKeyRing.of('test', { test: randomBytes(32) });
+    // Instances of one deployment share the vault keys, as they share the database.
+    const ring = opts.attachTo?.genie?.ring ?? VaultKeyRing.of('test', { test: randomBytes(32) });
     const newVault = (
       kind: 'durable' | 'memory' = g.vault ?? 'durable',
       keys: VaultKeyRing = ring,
@@ -251,6 +277,7 @@ export async function createHarness(
         faults.lostPlaceReplies = 0;
         faults.lostAddReplies = 0;
         faults.outcomeFailures = 0;
+        faults.lostCode = 'TIMEOUT';
         holder.vault = newVault(o.vault, o.ring);
         holder.agent = build(holder.vault);
         if (apiServices.genie) apiServices.genie.agent = holder.agent;
