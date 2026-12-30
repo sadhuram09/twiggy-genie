@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { defaultRateLimits } from '../../src/server/auth/rate-limit.js';
@@ -116,7 +118,7 @@ describe('two instances, one conversation', () => {
       { calls: [{ name: 'add_to_cart', args: { dish_id: BOWL, quantity: 1, mode: 'add' } }] },
       { text: 'Added one bowl.' },
     );
-    const key = 'multi-instance-retry-0001';
+    const key = randomUUID();
     await post(urlA.url, token, conv, 'add one bowl', key);
     const callsB = llmB.calls.length;
     llmB.script(
@@ -187,13 +189,14 @@ describe('two instances, one pending order', () => {
     const events: GenieEvent[] = [];
     await a.genie!.agent.sendMessage(uid, conv, 'order the bowl', (e) => events.push(e));
     const actionId = of(events, 'preview')[0]!.action_id;
+    const key = randomUUID(); // one approval, delivered to both instances
     const approve = (base: string) =>
       fetch(`${base}/api/genie/conversations/${conv}/actions/${actionId}`, {
         method: 'POST',
         headers: {
           authorization: `Bearer ${token}`,
           'content-type': 'application/json',
-          'idempotency-key': 'approve-across-instances-1',
+          'idempotency-key': key,
         },
         body: JSON.stringify({ decision: 'approve' }),
       }).then(async (r) => ({
@@ -219,10 +222,11 @@ describe('two instances, one pending order', () => {
 describe('two instances, one cart', () => {
   it('50 concurrent deliveries of one keyed add, split across both instances, increment once', async () => {
     const { token } = await user();
+    const key = randomUUID(); // one add, delivered 50 times
     const send = (h: Harness) =>
       call(h, 'POST', '/api/cart/items', {
         token,
-        headers: { 'idempotency-key': 'split-across-instances-1' },
+        headers: { 'idempotency-key': key },
         body: { dish_id: BOWL, quantity: 1, mode: 'add' },
       });
     const results = await Promise.all(Array.from({ length: 50 }, (_, i) => send(i % 2 ? a : b)));

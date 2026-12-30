@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 
@@ -116,9 +118,11 @@ describe('write fence context', () => {
 describe('Idempotency-Key parsing and request digests', () => {
   it('accepts opaque ids, rejects malformed ones, and stores only a digest', () => {
     expect(parseIdempotencyKey(undefined)).toBeNull();
-    const d = parseIdempotencyKey('b8f0c1c2-6f0e-4a57-9d39-4f1f6a1e0001');
+    const key = randomUUID();
+    const d = parseIdempotencyKey(key);
     expect(d).toHaveLength(32);
-    expect(d!.toString('utf8')).not.toContain('b8f0c1c2');
+    expect(d!.toString('utf8')).not.toContain(key.slice(0, 8));
+    expect(parseIdempotencyKey(key)!.equals(d!)).toBe(true);
     for (const bad of ['short', 'has space inside', 'x'.repeat(129), 'émoji-key-123'])
       expect(() => parseIdempotencyKey(bad)).toThrow(/Idempotency-Key/);
   });

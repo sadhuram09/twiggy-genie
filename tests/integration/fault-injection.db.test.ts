@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -196,8 +196,8 @@ describe('FI-03 / V2.0 L-01a: lost placement replies followed by a restart (K-01
 });
 
 describe('FI-04 / V2.0 L-05: duplicate Genie messages (K-02, fixed in V2.3)', () => {
-  const KEY = 'b8f0c1c2-6f0e-4a57-9d39-4f1f6a1e0001';
-  async function post(token: string, id: string, message: string, key = KEY) {
+  // Each test generates its own key and sends that same key for every delivery of its request.
+  async function post(token: string, id: string, message: string, key: string) {
     const res = await fetch(`${base.url}/api/genie/conversations/${id}/messages`, {
       method: 'POST',
       headers: {
@@ -223,11 +223,12 @@ describe('FI-04 / V2.0 L-05: duplicate Genie messages (K-02, fixed in V2.3)', ()
     const { token } = await user();
     const created = await call(h, 'POST', '/api/genie/conversations', { token });
     const id = created.body.conversation.id as string;
+    const key = randomUUID();
     addOneBowl();
-    const first = await post(token, id, 'add one bowl'); // the client "loses" this reply
+    const first = await post(token, id, 'add one bowl', key); // the client "loses" this reply
     const modelCalls = llm.calls.length;
     addOneBowl(); // would run if the message were executed again
-    const second = await post(token, id, 'add one bowl');
+    const second = await post(token, id, 'add one bowl', key);
 
     expect(await cartQuantity(token)).toEqual([1]);
     expect(llm.calls.length).toBe(modelCalls); // no second model turn
@@ -252,16 +253,17 @@ describe('FI-04 / V2.0 L-05: duplicate Genie messages (K-02, fixed in V2.3)', ()
       { calls: [{ name: 'add_to_cart', args: { dish_id: BOWL, quantity: 1, mode: 'add' } }] },
       { gate, then: { text: 'Added one bowl.' } },
     );
+    const key = randomUUID();
     addOneBowl();
-    const first = post(token, id, 'add one bowl');
+    const first = post(token, id, 'add one bowl', key);
     await waitFor(async () => (await cartQuantity(token)).length === 1);
-    const dup = await post(token, id, 'add one bowl');
+    const dup = await post(token, id, 'add one bowl', key);
     open();
     await first;
     expect(dup.status).toBe(409);
     expect(JSON.parse(dup.text).error.code).toBe('IDEMPOTENCY_IN_PROGRESS');
     expect(await cartQuantity(token)).toEqual([1]);
-    const after = await post(token, id, 'add one bowl');
+    const after = await post(token, id, 'add one bowl', key);
     expect(after.replayed).toBe('true');
     expect(await cartQuantity(token)).toEqual([1]);
   });
@@ -270,10 +272,11 @@ describe('FI-04 / V2.0 L-05: duplicate Genie messages (K-02, fixed in V2.3)', ()
     const { token } = await user();
     const id = (await call(h, 'POST', '/api/genie/conversations', { token })).body.conversation
       .id as string;
+    const key = randomUUID();
     addOneBowl();
-    await post(token, id, 'add one bowl');
+    await post(token, id, 'add one bowl', key);
     const calls = llm.calls.length;
-    const other = await post(token, id, 'add two bowls');
+    const other = await post(token, id, 'add two bowls', key);
     expect(other.status).toBe(422);
     expect(JSON.parse(other.text).error.code).toBe('IDEMPOTENCY_KEY_REUSED');
     expect(llm.calls.length).toBe(calls);
@@ -285,11 +288,12 @@ describe('FI-04 / V2.0 L-05: duplicate Genie messages (K-02, fixed in V2.3)', ()
     const id = (await call(h, 'POST', '/api/genie/conversations', { token })).body.conversation
       .id as string;
     // The process claims the key, adds the bowl, then dies before finishing the turn.
+    const key = randomUUID();
     const crashed = await g.store.lock(uid, id, 30_000);
     const claim = {
       userId: uid,
       scope: 'genie.message' as const,
-      keyHash: sha256(KEY),
+      keyHash: sha256(key),
       requestHash: requestDigest({
         scope: 'genie.message',
         conversation_id: id,
@@ -306,7 +310,7 @@ describe('FI-04 / V2.0 L-05: duplicate Genie messages (K-02, fixed in V2.3)', ()
     h.clock.advance(31_000);
     addOneBowl();
     const calls = llm.calls.length;
-    const retry = await post(token, id, 'add one bowl');
+    const retry = await post(token, id, 'add one bowl', key);
     expect(retry.status).toBe(200);
     expect(retry.text).toContain('REQUEST_INTERRUPTED');
     expect(llm.calls.length).toBe(calls); // not run again
@@ -315,7 +319,7 @@ describe('FI-04 / V2.0 L-05: duplicate Genie messages (K-02, fixed in V2.3)', ()
     await expect(g.store.saveState(crashed, initialState())).rejects.toMatchObject({
       reason: 'CONVERSATION_LEASE_LOST',
     });
-    const again = await post(token, id, 'add one bowl');
+    const again = await post(token, id, 'add one bowl', key);
     expect(again.text).toContain('REQUEST_INTERRUPTED');
     llm.clear();
   });
@@ -346,8 +350,9 @@ describe('FI-05: duplicate cart mutations over REST (K-03, fixed in V2.3)', () =
 
   it('a retried "add" with the same Idempotency-Key is applied once and replays the first reply', async () => {
     const { token } = await user();
-    const first = await add(token, 'b8f0c1c2-6f0e-4a57-9d39-4f1f6a1e0002');
-    const second = await add(token, 'b8f0c1c2-6f0e-4a57-9d39-4f1f6a1e0002');
+    const key = randomUUID();
+    const first = await add(token, key);
+    const second = await add(token, key);
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
     expect(second.headers.get('idempotent-replayed')).toBe('true');
@@ -357,9 +362,8 @@ describe('FI-05: duplicate cart mutations over REST (K-03, fixed in V2.3)', () =
 
   it('50 concurrent deliveries of one keyed "add" increment the cart exactly once', async () => {
     const { token } = await user();
-    const results = await Promise.all(
-      Array.from({ length: 50 }, () => add(token, 'concurrent-add-0001')),
-    );
+    const key = randomUUID();
+    const results = await Promise.all(Array.from({ length: 50 }, () => add(token, key)));
     expect(results.every((r) => r.status === 200)).toBe(true);
     expect(results.filter((r) => r.headers.get('idempotent-replayed') !== 'true')).toHaveLength(1);
     expect(await cartQuantity(token)).toEqual([1]);
@@ -367,8 +371,9 @@ describe('FI-05: duplicate cart mutations over REST (K-03, fixed in V2.3)', () =
 
   it('the same key with a different body is rejected (422) and changes nothing', async () => {
     const { token } = await user();
-    await add(token, 'payload-conflict-01');
-    const other = await add(token, 'payload-conflict-01', 2);
+    const key = randomUUID();
+    await add(token, key);
+    const other = await add(token, key, 2);
     expect(other.status).toBe(422);
     expect(other.body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
     expect(await cartQuantity(token)).toEqual([1]);
@@ -377,9 +382,10 @@ describe('FI-05: duplicate cart mutations over REST (K-03, fixed in V2.3)', () =
   it('different keys are different requests, and keys are per user', async () => {
     const a = await user();
     const b = await user();
-    await add(a.token, 'per-user-key-0001');
-    await add(a.token, 'per-user-key-0002');
-    const forB = await add(b.token, 'per-user-key-0001'); // same key, another user
+    const key1 = randomUUID();
+    await add(a.token, key1);
+    await add(a.token, randomUUID());
+    const forB = await add(b.token, key1); // same key, another user
     expect(forB.headers.get('idempotent-replayed')).toBeNull();
     expect(await cartQuantity(a.token)).toEqual([2]);
     expect(await cartQuantity(b.token)).toEqual([1]);
@@ -387,19 +393,21 @@ describe('FI-05: duplicate cart mutations over REST (K-03, fixed in V2.3)', () =
 
   it('a mutation the server rejects records nothing, so a corrected request with that key still applies', async () => {
     const { token } = await user();
-    await add(token, 'rejected-first-0001', 15);
-    const over = await add(token, 'rejected-then-fixed', 10); // 25 > 20 per dish: CART_LIMIT
+    await add(token, randomUUID(), 15);
+    const key = randomUUID();
+    const over = await add(token, key, 10); // 25 > 20 per dish: CART_LIMIT
     expect(over.status).toBe(422);
     expect(over.body.error.code).toBe('CART_LIMIT');
     expect(await cartQuantity(token)).toEqual([15]);
-    const fixed = await add(token, 'rejected-then-fixed', 5);
+    const fixed = await add(token, key, 5);
     expect(fixed.status).toBe(200);
     expect(await cartQuantity(token)).toEqual([20]);
   });
 
   it('expired records are purged; the purge never removes live records', async () => {
     const { token, uid } = await user();
-    await add(token, 'expiring-key-0001');
+    const key = randomUUID();
+    await add(token, key);
     h.clock.advance(23 * 3_600_000);
     await h.services.idempotency.purgeExpired();
     const live = await h.db.sql<{ n: number }[]>`
@@ -411,13 +419,13 @@ describe('FI-05: duplicate cart mutations over REST (K-03, fixed in V2.3)', () =
       select count(*)::int as n from idempotency_keys where user_id = ${uid}`;
     expect(gone[0]?.n).toBe(0);
     // After expiry the key is a new request again.
-    await add(token, 'expiring-key-0001');
+    await add(token, key);
     expect(await cartQuantity(token)).toEqual([2]);
   });
 
   it('a malformed key is a validation error', async () => {
     const { token } = await user();
-    const r = await add(token, 'short');
+    const r = await add(token, 'short'); // deliberately malformed (too short)
     expect(r.status).toBe(400);
     expect(await cartQuantity(token)).toEqual([]);
   });

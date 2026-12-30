@@ -1,7 +1,7 @@
- ✓ |integration| tests/integration/v23-black-box.db.test.ts > K-03: REST cart mutations with an Idempotency-Key > a retry of the same keyed add (its first response lost) is applied once 980ms
- ✓ |integration| tests/integration/v23-black-box.db.test.ts > K-03: REST cart mutations with an Idempotency-Key > 20 concurrent deliveries of one keyed add increment once 583ms
- ✓ |integration| tests/integration/v23-black-box.db.test.ts > K-03: REST cart mutations with an Idempotency-Key > reusing a key for a different change is refused and changes nothing 315ms
- ✓ |integration| tests/integration/v23-black-box.db.test.ts > K-02: Genie messages with an Idempotency-Key > a retry of a completed keyed message runs no second model turn and repeats no tool call 1782ms
- ✓ |integration| tests/integration/v23-black-box.db.test.ts > K-04: a turn whose conversation was taken over > cannot change the cart or save its reply after another worker took over 3977ms
- ✓ |integration| tests/integration/v23-black-box.db.test.ts > V2.2 regressions (pass on both) > approving the same preview twice places one order 2682ms
+ ✓ |integration| tests/integration/v23-black-box.db.test.ts > K-03: REST cart mutations with an Idempotency-Key > a retry of the same keyed add (its first response lost) is applied once 280ms
+ ✓ |integration| tests/integration/v23-black-box.db.test.ts > K-03: REST cart mutations with an Idempotency-Key > 20 concurrent deliveries of one keyed add increment once 597ms
+ ✓ |integration| tests/integration/v23-black-box.db.test.ts > K-03: REST cart mutations with an Idempotency-Key > reusing a key for a different change is refused and changes nothing 287ms
+ ✓ |integration| tests/integration/v23-black-box.db.test.ts > K-02: Genie messages with an Idempotency-Key > a retry of a completed keyed message runs no second model turn and repeats no tool call 2282ms
+ ✓ |integration| tests/integration/v23-black-box.db.test.ts > K-04: a turn whose conversation was taken over > cannot change the cart or save its reply after another worker took over 1887ms
+ ✓ |integration| tests/integration/v23-black-box.db.test.ts > V2.2 regressions (pass on both) > approving the same preview twice places one order 885ms
       Tests  6 passed (6)

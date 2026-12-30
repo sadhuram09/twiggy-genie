@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { ScriptedModel } from '../helpers/mock-llm.js';
@@ -83,21 +85,24 @@ async function waitFor(check: () => boolean, ms = 10_000): Promise<void> {
 describe('K-03: REST cart mutations with an Idempotency-Key', () => {
   it('a retry of the same keyed add (its first response lost) is applied once', async () => {
     const { token } = await user();
-    expect((await addKeyed(token, 'bb-retry-0000001')).status).toBe(200);
-    expect((await addKeyed(token, 'bb-retry-0000001')).status).toBe(200);
+    const retryKey = randomUUID();
+    expect((await addKeyed(token, retryKey)).status).toBe(200);
+    expect((await addKeyed(token, retryKey)).status).toBe(200);
     expect(await cart(token)).toEqual([1]);
   });
 
   it('20 concurrent deliveries of one keyed add increment once', async () => {
     const { token } = await user();
-    await Promise.all(Array.from({ length: 20 }, () => addKeyed(token, 'bb-concurrent-01')));
+    const concurrentKey = randomUUID();
+    await Promise.all(Array.from({ length: 20 }, () => addKeyed(token, concurrentKey)));
     expect(await cart(token)).toEqual([1]);
   });
 
   it('reusing a key for a different change is refused and changes nothing', async () => {
     const { token } = await user();
-    await addKeyed(token, 'bb-conflict-0001', 1);
-    const reused = await addKeyed(token, 'bb-conflict-0001', 3);
+    const conflictKey = randomUUID();
+    await addKeyed(token, conflictKey, 1);
+    const reused = await addKeyed(token, conflictKey, 3);
     expect(reused.status).toBe(422);
     expect(await cart(token)).toEqual([1]);
   });
@@ -111,9 +116,10 @@ describe('K-02: Genie messages with an Idempotency-Key', () => {
       { text: 'Added one bowl.' },
     ];
     llm.script(...turn(), ...turn()); // enough for a second run, if one (wrongly) happens
-    await message(token, conv, 'add one bowl', 'bb-genie-retry-01');
+    const genieKey = randomUUID();
+    await message(token, conv, 'add one bowl', genieKey);
     const calls = llm.calls.length;
-    const retry = await message(token, conv, 'add one bowl', 'bb-genie-retry-01');
+    const retry = await message(token, conv, 'add one bowl', genieKey);
     expect(retry.status).toBe(200);
     expect(retry.text).toContain('Added one bowl.');
     expect(llm.calls.length).toBe(calls);

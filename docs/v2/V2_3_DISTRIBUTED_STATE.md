@@ -269,6 +269,8 @@ The limits are the ones the competition deployment already enforces. They now ho
 
 Raw output: `bench/results/v2_3/before-after-v2_2.txt` and `before-after-v2_3.txt`.
 
+The test keys are generated per test with `crypto.randomUUID()` and reused for every delivery of the same request. Hand-written UUIDs used before were flagged by a secret scanner; they were never credentials. Both runs were repeated with the generated keys and gave the same results.
+
 The other new tests (below) use APIs that do not exist in V2.2 (the agent's `idem` parameter, lease tokens, `runFenced`, the shared limiter), so they cannot compile there. Their V2.2 counterparts are the K-02, K-03 and K-04 **pins** in the V2.2 suite, which asserted the defective behaviour and have been replaced by these positive tests.
 
 ### 9.2 New and changed tests
